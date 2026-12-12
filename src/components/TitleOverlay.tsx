@@ -101,18 +101,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <div className="mt-9 flex flex-col sm:flex-row sm:items-center gap-3">
           <button
             type="button"
-            onClick={onStartCruise}
+            onClick={onStartFreeFlight}
             className="px-7 py-3 text-sm tracking-[0.2em] font-medium bg-slate-100 text-[#05080f] hover:bg-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
-            开始巡航
+            控制飞行
           </button>
 
           <button
             type="button"
-            onClick={onStartFreeFlight}
+            onClick={onStartCruise}
             className="px-6 py-3 text-sm tracking-[0.2em] font-normal border border-slate-200/35 bg-[#080c16]/75 text-slate-100 hover:border-slate-100/75 hover:bg-[#0e1524]/85 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
-            自由飞行
+            自动巡航
           </button>
 
           <button

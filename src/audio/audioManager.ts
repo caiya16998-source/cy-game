@@ -43,7 +43,7 @@ export class SpaceAudioManager {
     try {
       this.initProceduralSynth();
       if (this.ctx && this.ctx.state === 'suspended') {
-        await this.ctx.resume();
+        this.ctx.resume().catch(() => {});
       }
       if (this.masterGain && this.ctx) {
         this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
@@ -61,6 +61,30 @@ export class SpaceAudioManager {
     } catch {
       this.enabled = false;
       return false;
+    }
+  }
+
+  /**
+   * Unlocks Web Audio and HTMLAudio playback on the first user interaction when audio is enabled by default.
+   */
+  public unlockIfEnabled() {
+    if (!this.enabled) return;
+
+    this.initProceduralSynth();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.masterGain.gain.setTargetAtTime(this.paused ? 0.0 : 0.44, this.ctx.currentTime, 0.3);
+    }
+
+    if (!this.bgmChecked) {
+      this.bgmChecked = true;
+      this.tryLoadOptionalTheme();
+    } else if (this.bgmAudio && !this.paused && this.bgmAudio.paused) {
+      this.bgmAudio.play().catch(() => {});
+      this.startTrimMonitor();
     }
   }
 

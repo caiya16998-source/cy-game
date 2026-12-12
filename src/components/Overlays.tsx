@@ -68,7 +68,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             }}
             className="w-full py-2.5 text-sm tracking-[0.16em] border border-slate-200/25 bg-[#0d1322] hover:border-slate-200/55 transition-colors cursor-pointer"
           >
-            {mode === 'cruise' ? '切换为自由飞行' : '切换为电影自动巡航'}
+            {mode === 'cruise' ? '切换为控制飞行' : '切换为自动巡航'}
           </button>
 
           <button
@@ -184,7 +184,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ onClose }) => {
         <div className="mt-5">
           <h3 className="text-xs tracking-[0.18em] text-slate-400 mb-2">移动端触控</h3>
           <p className="text-xs leading-relaxed text-slate-300/85">
-            进入自由飞行模式后，左下角虚拟摇杆控制飞行方向（偏航与俯仰），右下角提供加速、减速与暂停按钮。推荐横屏体验，竖屏亦可正常操作。
+            进入控制飞行模式后，左下角虚拟摇杆控制飞行方向（偏航与俯仰），右下角提供加速、减速与暂停按钮。推荐横屏体验，竖屏亦可正常操作。
           </p>
         </div>
 

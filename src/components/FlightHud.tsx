@@ -33,7 +33,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
   onResetShip,
   onChangeQuality,
 }) => {
-  const modeLabel = mode === 'cruise' ? '电影自动巡航' : '自由飞行';
+  const modeLabel = mode === 'cruise' ? '自动巡航' : '控制飞行';
   const headingStr = String(telemetry.headingDeg).padStart(3, '0');
   const pitchSign = telemetry.pitchDeg >= 0 ? '+' : '-';
   const pitchStr = `${pitchSign}${String(Math.abs(telemetry.pitchDeg)).padStart(2, '0')}`;
@@ -72,7 +72,7 @@ export const FlightHud: React.FC<FlightHudProps> = ({
             onClick={() => onSwitchMode(mode === 'cruise' ? 'free' : 'cruise')}
             className="hidden sm:inline-flex items-center px-3 py-1.5 text-xs tracking-wider border border-slate-200/20 bg-[#070b14]/75 text-slate-200 hover:border-slate-200/50 transition-colors whitespace-nowrap cursor-pointer"
           >
-            {mode === 'cruise' ? '接管自由飞行' : '切换自动巡航'}
+            {mode === 'cruise' ? '切换控制飞行' : '切换自动巡航'}
           </button>
 
           <div

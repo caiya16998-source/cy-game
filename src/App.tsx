@@ -44,7 +44,7 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('menu');
   const [paused, setPaused] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(true);
   const [quality, setQuality] = useState<QualityLevel>(() => detectDefaultQuality());
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchSupport());
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -80,10 +80,22 @@ export default function App() {
     engineRef.current = engine;
     engine.init();
 
+    // Default audio ON: start immediately if autoplay is permitted, and unlock on first gesture otherwise
+    void audio.setEnabled(true);
+
+    const handleAudioUnlock = () => {
+      audio.unlockIfEnabled();
+    };
     const handleTouchFirst = () => setIsTouchDevice(true);
+    window.addEventListener('pointerdown', handleAudioUnlock, { passive: true });
+    window.addEventListener('keydown', handleAudioUnlock, { passive: true });
+    window.addEventListener('touchstart', handleAudioUnlock, { passive: true });
     window.addEventListener('touchstart', handleTouchFirst, { passive: true, once: true });
 
     return () => {
+      window.removeEventListener('pointerdown', handleAudioUnlock);
+      window.removeEventListener('keydown', handleAudioUnlock);
+      window.removeEventListener('touchstart', handleAudioUnlock);
       window.removeEventListener('touchstart', handleTouchFirst);
       engine.dispose();
       engineRef.current = null;
@@ -99,6 +111,7 @@ export default function App() {
     setControlsOpen(false);
     engineRef.current?.setMode(nextMode);
     engineRef.current?.setPaused(false);
+    audioRef.current?.unlockIfEnabled();
     audioRef.current?.setMode(nextMode);
     audioRef.current?.setPaused(false);
   }, []);
@@ -185,7 +198,7 @@ export default function App() {
 
       if (modeRef.current === 'menu' && (e.code === 'Enter' || e.code === 'Space') && !controlsOpenRef.current) {
         e.preventDefault();
-        handleSetMode('cruise');
+        handleSetMode('free');
         return;
       }
 
