@@ -4,21 +4,34 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ControlState, FlightTelemetry, GameMode, QualityLevel } from '../types/game';
+import {
+  ControlState,
+  FlightTelemetry,
+  GameMode,
+  QualityLevel,
+  UniverseRealm,
+} from '../types/game';
 import { createArkMothership, ArkMothershipRig } from './arkMothership';
-import { createArkEscortFleet, createArkSubShip, ArkEscortFleetRig, ArkSubShipRig } from './arkSubShip';
+import {
+  createArkEscortFleet,
+  createArkSubShip,
+  ArkEscortFleetRig,
+  ArkSubShipRig,
+} from './arkSubShip';
 import { FlightController } from './flightController';
+import { MissionManager } from './missionManager';
 import { createSpaceEnvironment, SpaceEnvironmentRig } from './spaceEnvironment';
 import { createHullArmorTextures, createMothershipBlockTextures } from './textures';
+import { UNIVERSE_CONFIG } from './universeConfig';
 
 export interface SpaceEngineCallbacks {
   onTelemetry: (telemetry: FlightTelemetry) => void;
   onWebGLUnsupported: (reason: string) => void;
+  onWrongDirectionChange?: (active: boolean) => void;
+  onRedAnomalyStoryTrigger?: () => void;
+  onMothershipArrived?: () => void;
 }
 
-/**
- * Checks whether WebGL2 / WebGL1 is supported and probes whether the GPU is a software rasterizer.
- */
 function probeWebGL(): { supported: boolean; isSoftwareGl: boolean } {
   try {
     const canvas = document.createElement('canvas');
@@ -53,9 +66,18 @@ export class SpaceEngine {
   private mothership!: ArkMothershipRig;
   private spaceEnv!: SpaceEnvironmentRig;
   private flight!: FlightController;
+  private mission!: MissionManager;
 
   private hullTextures!: ReturnType<typeof createHullArmorTextures>;
   private mothershipTextures!: ReturnType<typeof createMothershipBlockTextures>;
+
+  private readonly originFogColor = new THREE.Color(UNIVERSE_CONFIG.originFogColor);
+  private readonly stormFogColor = new THREE.Color(UNIVERSE_CONFIG.stormFogColor);
+  private readonly destinationFogColor = new THREE.Color(UNIVERSE_CONFIG.destinationFogColor);
+  private readonly _workingFogColor = new THREE.Color();
+  private fogRef: THREE.FogExp2 | null = null;
+  private lastSpacetimeIntensity = 0;
+  private portalFlash = 0;
 
   private isSoftwareGl = false;
   private quality: QualityLevel = 'high';
@@ -114,7 +136,9 @@ export class SpaceEngine {
   public init(): boolean {
     const probe = probeWebGL();
     if (!probe.supported) {
-      this.callbacks.onWebGLUnsupported('当前浏览器或设备不支持 WebGL 3D 渲染，请启用硬件加速或更换现代浏览器。');
+      this.callbacks.onWebGLUnsupported(
+        '当前浏览器或设备不支持 WebGL 3D 渲染，请启用硬件加速或更换现代浏览器。',
+      );
       return false;
     }
     this.isSoftwareGl = probe.isSoftwareGl;
@@ -122,7 +146,6 @@ export class SpaceEngine {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
 
-    // 1. Modern ACESFilmic WebGLRenderer
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && this.quality !== 'low',
       powerPreference: 'high-performance',
@@ -131,7 +154,7 @@ export class SpaceEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.shadowMap.enabled = false; // Deep space uses analytical planet-ring shadow + directional PBR shading
+    this.renderer.shadowMap.enabled = false;
     this.renderer.setSize(width, height);
     this.applyPixelRatio();
 
@@ -140,86 +163,129 @@ export class SpaceEngine {
     this.renderer.domElement.style.height = '100%';
     this.container.appendChild(this.renderer.domElement);
 
-    // 2. Scene & Atmospheric Deep Space Fog
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#04070f');
-    this.scene.fog = new THREE.FogExp2('#050914', 0.000095);
+    this.fogRef = new THREE.FogExp2(UNIVERSE_CONFIG.originFogColor, UNIVERSE_CONFIG.originFogDensity);
+    this.scene.fog = this.fogRef;
 
-    // Studio RoomEnvironment reflection map for authentic dark matte titanium bevel reflections
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envRenderTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.42;
     pmremGenerator.dispose();
 
-    // 3. PerspectiveCamera (wide far plane for massive cosmic landmarks)
-    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.35, 22000);
+    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.35, UNIVERSE_CONFIG.cameraFar);
 
-    // 4. Procedural PBR Textures
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.hullTextures = createHullArmorTextures(maxAniso);
     this.mothershipTextures = createMothershipBlockTextures(maxAniso);
 
-    // 5. Build Universe, Hero Sub-Ship & Colossal Ark Mothership
+    // Build two isolated spatial realms (Origin & Destination) + Spacetime Wormhole Transit
     this.spaceEnv = createSpaceEnvironment(maxAniso, this.quality);
     this.scene.add(this.spaceEnv.group);
 
     this.subShip = createArkSubShip(this.hullTextures);
     this.scene.add(this.subShip.group);
 
+    // Ark Mothership & strictly 19 Sister Ark Sub-Ships exist EXCLUSIVELY in Realm B ('destination')!
     this.mothership = createArkMothership(this.mothershipTextures, this.spaceEnv.mothershipPosition);
+    this.mothership.group.visible = false;
     this.scene.add(this.mothership.group);
 
-    // 7 sister Ark Sub-Ships stationed near the Ark Mothership, bows facing the distant Alien Hostile Fleet
     this.escortFleet = createArkEscortFleet(
       this.hullTextures,
       this.spaceEnv.mothershipPosition,
       this.spaceEnv.alienFleetDirection,
     );
+    this.escortFleet.group.visible = false;
     this.scene.add(this.escortFleet.group);
 
-    // 6. Cinema 3-Point Deep Space Lighting Rig
+    // Cinema 3-Point Deep Space Lighting Rig
     const sunDir = this.spaceEnv.sunDirection;
     const keyLight = new THREE.DirectionalLight('#e4efff', 2.85);
-    keyLight.position.copy(sunDir).multiplyScalar(3000);
+    keyLight.position.copy(sunDir).multiplyScalar(6000);
     this.scene.add(keyLight);
 
-    // Cool interstellar nebula hemisphere fill (keeps dark graphite armor legible without washing out shadows)
-    const hemiFill = new THREE.HemisphereLight('#3b5a8a', '#0c101a', 0.62);
+    const hemiFill = new THREE.HemisphereLight('#3b5a8a', '#0c101a', 0.64);
     this.scene.add(hemiFill);
 
-    // Crisp cinema backlight rim separating dark matte hull & colossal black Mothership from deep void
-    const rimLight = new THREE.DirectionalLight('#6b93cc', 1.05);
-    rimLight.position.set(-sunDir.x * 2400, -sunDir.y * 800 + 600, -sunDir.z * 2400);
+    const rimLight = new THREE.DirectionalLight('#6b93cc', 1.08);
+    rimLight.position.set(-sunDir.x * 4800, -sunDir.y * 1200 + 800, -sunDir.z * 4800);
     this.scene.add(rimLight);
 
-    // 7. Flight Controller & Camera
+    // Flight Controller & Mission Manager
     this.flight = new FlightController({
       earthCenter: this.spaceEnv.earthCenter,
       earthRadius: this.spaceEnv.earthRadius,
-      planetCenter: this.spaceEnv.planetCenter,
-      planetRadius: this.spaceEnv.planetRadius,
       asteroidCenter: this.spaceEnv.asteroidCenter,
-      blackHoleCenter: this.spaceEnv.blackHoleCenter,
-      blackHoleRadius: this.spaceEnv.blackHoleRadius,
+      entryBlackHoleCenter: this.spaceEnv.entryBlackHoleCenter,
+      entryBlackHoleRadius: this.spaceEnv.entryBlackHoleRadius,
+      exitBlackHoleCenter: this.spaceEnv.exitBlackHoleCenter,
+      exitBlackHoleRadius: this.spaceEnv.exitBlackHoleRadius,
+      azurePlanetCenter: this.spaceEnv.azurePlanetCenter,
+      azurePlanetRadius: this.spaceEnv.azurePlanetRadius,
       mothershipPosition: this.spaceEnv.mothershipPosition,
+      mothershipStandoffRadius: UNIVERSE_CONFIG.mothership.standoffRadius,
+      majorAsteroidColliders: this.spaceEnv.majorAsteroidColliders,
     });
+    this.mission = new MissionManager();
 
-    // Position ship & camera immediately for first-frame render
-    this.flight.update(0.016, this.mode, this.controls, this.subShip.group, this.camera, 60);
+    this.flight.update(0.016, this.mode, 'origin', this.controls, this.subShip.group, this.camera, 0);
     this.subShip.updateEngines(0.16, false, 0);
 
-    // 8. Restrained Cinema Post-Processing (GPU only — bypassed on software WebGL or low quality)
     if (!this.isSoftwareGl) {
       this.setupPostProcessing(width, height);
     }
 
-    // Pre-compile shaders on hardware GPUs so first motion frame never hitches
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    // Listeners
+    // Read-only diagnostics & inspection bridge for automated verification
+    if (typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__ARK_ENGINE_INSPECT__ = {
+        getEscortShipCount: () => this.escortFleet.shipCount,
+        getEscortShipNames: () =>
+          this.escortFleet.group.children
+            .filter((c) => c.name.startsWith('ArkSisterShip_'))
+            .map((c) => c.name),
+        getRealmState: () => ({
+          realm: this.mission.getRealm(),
+          originVisible: this.spaceEnv.originRealmGroup.visible,
+          destinationVisible: this.spaceEnv.destinationRealmGroup.visible,
+          mothershipVisible: this.mothership.group.visible,
+          escortVisible: this.escortFleet.group.visible,
+        }),
+        getShipState: () => ({
+          realm: this.mission.getRealm(),
+          x: this.flight.shipPos.x,
+          y: this.flight.shipPos.y,
+          z: this.flight.shipPos.z,
+          speed: this.flight.speed,
+          flightLocked: this.flight.isFlightLocked(),
+        }),
+        teleport: (
+          x: number,
+          y: number,
+          z: number,
+          yawDeg = 0,
+          pitchDeg = 0,
+          speedVal = 0,
+          targetRealm?: UniverseRealm,
+        ) => {
+          if (targetRealm) {
+            this.mission.setRealmForInspection(targetRealm);
+          }
+          this.flight.setPoseForInspection(
+            new THREE.Vector3(x, y, z),
+            THREE.MathUtils.degToRad(yawDeg),
+            THREE.MathUtils.degToRad(pitchDeg),
+            speedVal,
+          );
+        },
+      };
+    }
+
     window.addEventListener('resize', this.handleResizeBound);
     document.addEventListener('visibilitychange', this.handleVisibilityBound);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLostBound);
@@ -235,13 +301,11 @@ export class SpaceEngine {
     const renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(renderPass);
 
-    // Strictly restrained cinema Bloom: high threshold (0.88) & gentle strength (0.26)
-    // Prevents any cheap neon glow while giving bright star cores & subtle engine throats soft halation
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.floor(width * 0.5), Math.floor(height * 0.5)),
-      0.26, // strength (restrained)
-      0.32, // radius
-      0.88, // threshold (only brightest highlights bloom)
+      0.26,
+      0.32,
+      0.88,
     );
     this.bloomPass.enabled = this.quality !== 'low';
     this.composer.addPass(this.bloomPass);
@@ -260,23 +324,29 @@ export class SpaceEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
   }
 
-  public setMode(nextMode: GameMode) {
-    const prevMode = this.mode;
+  public getEscortShipCount(): number {
+    return this.escortFleet?.shipCount ?? 0;
+  }
+
+  public setMode(nextMode: GameMode, startLocked = false) {
     this.mode = nextMode;
+    this.paused = false;
+    this.clearControls();
+    this.mission.reset();
+    this.lastSpacetimeIntensity = 0;
+    this.portalFlash = 0;
 
     if (nextMode === 'menu') {
-      this.paused = false;
-      this.flight.reset(true);
-    } else if (nextMode === 'cruise') {
-      this.paused = false;
-      this.flight.startCruiseFromBeginning();
-    } else if (nextMode === 'free') {
-      this.paused = false;
-      if (prevMode === 'menu') {
-        this.flight.reset(false);
-      } else {
-        this.flight.syncFreeFlightFromCurrentPose();
-      }
+      this.flight.reset(true, false);
+    } else {
+      this.flight.reset(false, startLocked);
+    }
+  }
+
+  public setFlightLocked(locked: boolean) {
+    this.flight?.setFlightLocked(locked);
+    if (locked) {
+      this.clearControls();
     }
   }
 
@@ -288,11 +358,12 @@ export class SpaceEngine {
   }
 
   public resetShip() {
-    if (this.mode === 'cruise') {
-      this.flight.startCruiseFromBeginning();
-    } else {
-      this.flight.reset(this.mode === 'menu');
-    }
+    this.clearControls();
+    this.mission.reset();
+    this.lastSpacetimeIntensity = 0;
+    this.portalFlash = 0;
+    this.flight.reset(this.mode === 'menu', false);
+    this.callbacks.onWrongDirectionChange?.(false);
   }
 
   public setQuality(quality: QualityLevel) {
@@ -368,9 +439,6 @@ export class SpaceEngine {
     }
   }
 
-  /**
-   * Software-WebGL GPU-sync pacing helper (prevents main-thread starvation on SwiftShader/llvmpipe).
-   */
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync === 'function') {
@@ -403,7 +471,6 @@ export class SpaceEngine {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-    // Track smoothed FPS
     this.fpsAccum += rawDt;
     this.fpsFrames += 1;
     if (this.fpsAccum >= 0.5) {
@@ -415,28 +482,129 @@ export class SpaceEngine {
     if (!this.paused) {
       this.elapsedTime += dt;
 
-      const telemetry = this.flight.update(
+      const currentRealmBefore = this.mission.getRealm();
+
+      this.flight.update(
         dt,
         this.mode,
+        currentRealmBefore,
         this.controls,
         this.subShip.group,
         this.camera,
+        this.lastSpacetimeIntensity,
+      );
+
+      let missionResult = this.mission.update(
+        dt,
+        this.flight.shipPos,
+        this.flight.shipQuat,
+        this.flight.shipForward,
+        this.flight.speed,
+        this.mode === 'menu' || this.flight.isFlightLocked(),
+      );
+
+      // Handle seamless Black Hole teleportation transitions immediately within the same frame!
+      if (missionResult.events.enteredTransit) {
+        this.flight.teleportToRealmSpawn('transit', this.subShip.group, this.camera);
+        this.portalFlash = 1.0;
+        missionResult = this.mission.update(
+          0,
+          this.flight.shipPos,
+          this.flight.shipQuat,
+          this.flight.shipForward,
+          this.flight.speed,
+          false,
+        );
+      } else if (missionResult.events.emergedDestination) {
+        this.flight.teleportToRealmSpawn('destination', this.subShip.group, this.camera);
+        this.portalFlash = 1.0;
+        missionResult = this.mission.update(
+          0,
+          this.flight.shipPos,
+          this.flight.shipQuat,
+          this.flight.shipForward,
+          this.flight.speed,
+          false,
+        );
+      }
+
+      if (this.portalFlash > 0) {
+        this.portalFlash = Math.max(0, this.portalFlash - dt * 1.45);
+      }
+
+      const activeRealm = missionResult.realm;
+      this.lastSpacetimeIntensity = missionResult.spacetimeIntensity;
+
+      // Dynamically shift deep-space fog color & density per realm + spacetime storm
+      if (this.fogRef) {
+        const baseColor =
+          activeRealm === 'destination' ? this.destinationFogColor : this.originFogColor;
+        const baseDensity =
+          activeRealm === 'destination'
+            ? UNIVERSE_CONFIG.destinationFogDensity
+            : UNIVERSE_CONFIG.originFogDensity;
+        this._workingFogColor
+          .copy(baseColor)
+          .lerp(this.stormFogColor, missionResult.spacetimeIntensity);
+        this.fogRef.color.copy(this._workingFogColor);
+        this.fogRef.density = THREE.MathUtils.lerp(
+          baseDensity,
+          UNIVERSE_CONFIG.stormFogDensity,
+          missionResult.spacetimeIntensity,
+        );
+      }
+
+      const telemetry = this.flight.buildTelemetry(
         this.currentFps,
+        missionResult.navigation,
+        missionResult.redAnomaly,
+        this.portalFlash,
       );
 
       this.subShip.updateEngines(telemetry.throttle, telemetry.boosting, this.elapsedTime);
-      this.escortFleet.update(this.elapsedTime);
-      this.mothership.update(dt);
-      this.spaceEnv.update(dt, this.elapsedTime, this.flight.shipPos, this.camera);
 
-      // Throttle React HUD telemetry updates to ~15Hz so React never contends with 60fps WebGL
+      // Strictly isolate Ark Mothership & 19 Sister Ark Sub-Ships to Post-Portal Realm ('destination')!
+      const inDestination = activeRealm === 'destination';
+      this.mothership.group.visible = inDestination;
+      this.escortFleet.group.visible = inDestination;
+      if (inDestination) {
+        this.mothership.update(dt);
+        this.escortFleet.update(this.elapsedTime, this.flight.shipPos);
+      }
+
+      this.spaceEnv.update(
+        dt,
+        this.elapsedTime,
+        activeRealm,
+        this.flight.shipPos,
+        this.flight.shipQuat,
+        this.flight.speed,
+        this.camera,
+        missionResult.spacetimeIntensity,
+        missionResult.activeWaypointPos,
+        missionResult.navigation.routeCompleted,
+        missionResult.redAnomaly.holdProgress,
+        missionResult.redAnomaly.triggered,
+      );
+
+      if (missionResult.events.wrongWayJustTriggered) {
+        this.callbacks.onWrongDirectionChange?.(true);
+      } else if (missionResult.events.wrongWayJustCleared) {
+        this.callbacks.onWrongDirectionChange?.(false);
+      }
+      if (missionResult.events.redAnomalyJustTriggered) {
+        this.callbacks.onRedAnomalyStoryTrigger?.();
+      }
+      if (missionResult.events.mothershipArrived) {
+        this.callbacks.onMothershipArrived?.();
+      }
+
       if (now - this.lastTelemetryEmit >= 66) {
         this.lastTelemetryEmit = now;
         this.callbacks.onTelemetry(telemetry);
       }
     }
 
-    // Render frame
     if (this.isSoftwareGl || !this.composer || this.quality === 'low') {
       this.renderer.render(this.scene, this.camera);
     } else {

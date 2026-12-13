@@ -92,9 +92,8 @@ export class SpaceAudioManager {
     const prev = this.currentMode;
     this.currentMode = mode;
 
-    // When beginning the grand Cinematic Auto-Cruise from Menu, align custom track to 0:00
-    // so the 0:27 orchestral swell hits during nebula/planet entry and 1:22 climax hits near Mothership
-    if (mode === 'cruise' && prev !== 'cruise' && this.bgmAudio && this.enabled && !this.paused) {
+    // Align soundtrack cleanly when launching from menu into active flight
+    if (mode === 'free' && prev === 'menu' && this.bgmAudio && this.enabled && !this.paused) {
       try {
         this.bgmAudio.currentTime = this.trackTrimStart;
         this.bgmAudio.volume = this.trackBaseVolume;

@@ -5,7 +5,6 @@ import { QualityLevel } from '../types/game';
 interface TitleOverlayProps {
   audioEnabled: boolean;
   quality: QualityLevel;
-  onStartCruise: () => void;
   onStartFreeFlight: () => void;
   onOpenControls: () => void;
   onToggleAudio: () => void;
@@ -21,7 +20,6 @@ const QUALITY_LABELS: Record<QualityLevel, string> = {
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   audioEnabled,
   quality,
-  onStartCruise,
   onStartFreeFlight,
   onOpenControls,
   onToggleAudio,
@@ -109,16 +107,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
           <button
             type="button"
-            onClick={onStartCruise}
-            className="px-6 py-3 text-sm tracking-[0.2em] font-normal border border-slate-200/35 bg-[#080c16]/75 text-slate-100 hover:border-slate-100/75 hover:bg-[#0e1524]/85 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
-          >
-            自动巡航
-          </button>
-
-          <button
-            type="button"
             onClick={onOpenControls}
-            className="px-5 py-3 text-sm tracking-[0.18em] font-normal border border-slate-200/15 bg-[#070a12]/65 text-slate-300 hover:text-slate-100 hover:border-slate-200/40 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
+            className="px-5 py-3 text-sm tracking-[0.18em] font-normal border border-slate-200/25 bg-[#080c16]/75 text-slate-200 hover:text-slate-50 hover:border-slate-200/55 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
             操作说明
           </button>

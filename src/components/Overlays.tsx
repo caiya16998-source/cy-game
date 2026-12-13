@@ -1,13 +1,11 @@
 import React from 'react';
 import { X } from 'lucide-react';
-import { GameMode, QualityLevel } from '../types/game';
+import { QualityLevel } from '../types/game';
 
 interface PauseModalProps {
-  mode: GameMode;
   audioEnabled: boolean;
   quality: QualityLevel;
   onResume: () => void;
-  onSwitchMode: (mode: 'cruise' | 'free') => void;
   onResetShip: () => void;
   onToggleAudio: () => void;
   onChangeQuality: (q: QualityLevel) => void;
@@ -22,11 +20,9 @@ const QUALITY_TEXT: Record<QualityLevel, string> = {
 };
 
 export const PauseModal: React.FC<PauseModalProps> = ({
-  mode,
   audioEnabled,
   quality,
   onResume,
-  onSwitchMode,
   onResetShip,
   onToggleAudio,
   onChangeQuality,
@@ -58,17 +54,6 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             className="w-full py-2.5 text-sm tracking-[0.2em] bg-slate-100 text-[#05080f] font-medium hover:bg-white transition-colors cursor-pointer"
           >
             继续航行
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSwitchMode(mode === 'cruise' ? 'free' : 'cruise');
-              onResume();
-            }}
-            className="w-full py-2.5 text-sm tracking-[0.16em] border border-slate-200/25 bg-[#0d1322] hover:border-slate-200/55 transition-colors cursor-pointer"
-          >
-            {mode === 'cruise' ? '切换为控制飞行' : '切换为自动巡航'}
           </button>
 
           <button
@@ -146,6 +131,7 @@ const KEY_BINDINGS: Array<[string, string]> = [
   ['Q / E', '向左 / 向右横滚'],
   ['Shift', '短时推进加速'],
   ['Space', '平稳减速制动'],
+  ['F', '推进角色通讯对话'],
   ['R', '重置飞船与镜头位置'],
   ['Esc', '暂停 / 恢复航行'],
 ];

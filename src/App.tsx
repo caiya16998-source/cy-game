@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SpaceAudioManager } from './audio/audioManager';
+import { DialogueBox } from './components/DialogueBox';
 import { FlightHud } from './components/FlightHud';
 import { ControlsModal, PauseModal, WebGLFallback } from './components/Overlays';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { SpaceEngine } from './engine/spaceEngine';
+import {
+  COMMS_PREVIEW_SEQUENCE,
+  INTRO_DEPARTURE_SEQUENCE,
+  RED_ANOMALY_STORY_SEQUENCE,
+  WRONG_DIRECTION_SEQUENCE,
+} from './narrative/dialogueRegistry';
+import { useDialogueManager } from './narrative/useDialogueManager';
 import { ControlState, FlightTelemetry, GameMode, QualityLevel, SECTORS } from './types/game';
 
 function detectDefaultQuality(): QualityLevel {
@@ -23,16 +31,35 @@ function detectTouchSupport(): boolean {
 
 const INITIAL_TELEMETRY: FlightTelemetry = {
   speed: 0,
-  throttle: 0.16,
+  throttle: 0.14,
   boosting: false,
   braking: false,
   headingDeg: 0,
   pitchDeg: 0,
   rollDeg: 0,
-  sector: SECTORS.nebula,
-  distanceToMothership: 4200,
-  cruiseProgress: 0,
-  cruisePhaseZh: '穿越深蓝星云',
+  sector: SECTORS.earth,
+  distanceToMothership: 16060,
+  navigation: {
+    realm: 'origin',
+    waypointId: 'earth_departure',
+    waypointNameZh: '地球出发点',
+    waypointIndex: 0,
+    totalWaypoints: 8,
+    distanceToWaypoint: 280,
+    bearingDeltaDeg: 0,
+    pitchDeltaDeg: 0,
+    offCourse: false,
+    wrongDirectionWarningActive: false,
+    routeCompleted: false,
+    spacetimeIntensity: 0,
+  },
+  redAnomaly: {
+    inside: false,
+    holding: false,
+    holdProgress: 0,
+    triggered: false,
+  },
+  portalFlash: 0,
   fps: 60,
 };
 
@@ -43,6 +70,7 @@ export default function App() {
 
   const [mode, setMode] = useState<GameMode>('menu');
   const [paused, setPaused] = useState(false);
+  const [flightLocked, setFlightLocked] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [quality, setQuality] = useState<QualityLevel>(() => detectDefaultQuality());
@@ -50,13 +78,39 @@ export default function App() {
   const [webglError, setWebglError] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<FlightTelemetry>(INITIAL_TELEMETRY);
 
+  const handleSequenceComplete = useCallback((sequenceId: string) => {
+    if (sequenceId === INTRO_DEPARTURE_SEQUENCE.id) {
+      setFlightLocked(false);
+      engineRef.current?.setFlightLocked(false);
+    }
+  }, []);
+
+  const dialogue = useDialogueManager({
+    mode,
+    paused,
+    onSequenceComplete: handleSequenceComplete,
+  });
+
   // Refs synced for event listeners so WebGL never re-mounts on React state changes
   const modeRef = useRef(mode);
   const pausedRef = useRef(paused);
+  const flightLockedRef = useRef(flightLocked);
   const controlsOpenRef = useRef(controlsOpen);
+  const evaluateDialogueRef = useRef(dialogue.evaluateTelemetry);
+  const advanceDialogueRef = useRef(dialogue.advance);
+  const playSequenceRef = useRef(dialogue.playSequence);
+  const dismissByIdRef = useRef(dialogue.dismissById);
+  const activeSequenceIdRef = useRef<string | null>(dialogue.activeDialogue?.sequence.id ?? null);
+
   modeRef.current = mode;
   pausedRef.current = paused;
+  flightLockedRef.current = flightLocked;
   controlsOpenRef.current = controlsOpen;
+  evaluateDialogueRef.current = dialogue.evaluateTelemetry;
+  advanceDialogueRef.current = dialogue.advance;
+  playSequenceRef.current = dialogue.playSequence;
+  dismissByIdRef.current = dialogue.dismissById;
+  activeSequenceIdRef.current = dialogue.activeDialogue?.sequence.id ?? null;
 
   // Mount isolated 3D SpaceEngine once
   useEffect(() => {
@@ -69,11 +123,31 @@ export default function App() {
     const engine = new SpaceEngine(container, quality, {
       onTelemetry: (next) => {
         setTelemetry(next);
-        const proximity = Math.max(0, Math.min(1, 1 - next.distanceToMothership / 2800));
+        const proximity = Math.max(0, Math.min(1, 1 - next.distanceToMothership / 3400));
         audio.updateEngineResponse(next.throttle, next.boosting, proximity);
+        evaluateDialogueRef.current(modeRef.current, next);
       },
       onWebGLUnsupported: (reason) => {
         setWebglError(reason);
+      },
+      onWrongDirectionChange: (active) => {
+        if (active) {
+          // Do not interrupt higher-priority story sequences (intro departure or red anomaly story)
+          const curId = activeSequenceIdRef.current;
+          if (
+            curId === INTRO_DEPARTURE_SEQUENCE.id ||
+            curId === RED_ANOMALY_STORY_SEQUENCE.id
+          ) {
+            return;
+          }
+          playSequenceRef.current(WRONG_DIRECTION_SEQUENCE, true);
+        } else {
+          dismissByIdRef.current(WRONG_DIRECTION_SEQUENCE.id);
+        }
+      },
+      onRedAnomalyStoryTrigger: () => {
+        dismissByIdRef.current(WRONG_DIRECTION_SEQUENCE.id);
+        playSequenceRef.current(RED_ANOMALY_STORY_SEQUENCE, true);
       },
     });
 
@@ -105,16 +179,38 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSetMode = useCallback((nextMode: GameMode) => {
-    setMode(nextMode);
-    setPaused(false);
-    setControlsOpen(false);
-    engineRef.current?.setMode(nextMode);
-    engineRef.current?.setPaused(false);
-    audioRef.current?.unlockIfEnabled();
-    audioRef.current?.setMode(nextMode);
-    audioRef.current?.setPaused(false);
-  }, []);
+  const handleSetMode = useCallback(
+    (nextMode: GameMode) => {
+      dialogue.resetSession();
+      setMode(nextMode);
+      setPaused(false);
+      setControlsOpen(false);
+
+      if (nextMode === 'menu') {
+        setFlightLocked(false);
+        engineRef.current?.setMode('menu', false);
+      } else {
+        // Start docked & stationary beside Earth while playing the 4-line opening guided dialogue
+        setFlightLocked(true);
+        engineRef.current?.setMode('free', true);
+        dialogue.playSequence(INTRO_DEPARTURE_SEQUENCE, true);
+      }
+
+      engineRef.current?.setPaused(false);
+      audioRef.current?.unlockIfEnabled();
+      audioRef.current?.setMode(nextMode);
+      audioRef.current?.setPaused(false);
+    },
+    [dialogue],
+  );
+
+  const handleToggleComms = useCallback(() => {
+    if (dialogue.activeDialogue) {
+      dialogue.skip();
+    } else {
+      dialogue.playSequence(COMMS_PREVIEW_SEQUENCE, true);
+    }
+  }, [dialogue]);
 
   const handleTogglePause = useCallback(() => {
     if (modeRef.current === 'menu') return;
@@ -128,8 +224,10 @@ export default function App() {
   }, []);
 
   const handleResetShip = useCallback(() => {
+    setFlightLocked(false);
+    dialogue.dismissById(WRONG_DIRECTION_SEQUENCE.id);
     engineRef.current?.resetShip();
-  }, []);
+  }, [dialogue]);
 
   const handleToggleAudio = useCallback(async () => {
     if (!audioRef.current) return;
@@ -144,6 +242,7 @@ export default function App() {
   }, []);
 
   const handleControlPatch = useCallback((patch: Partial<ControlState>) => {
+    if (flightLockedRef.current) return;
     engineRef.current?.setControlPatch(patch);
   }, []);
 
@@ -190,10 +289,18 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'KeyR' && !e.repeat && modeRef.current !== 'menu' && !pausedRef.current) {
-        e.preventDefault();
-        handleResetShip();
-        return;
+      if (
+        e.code === 'KeyF' &&
+        !e.repeat &&
+        modeRef.current !== 'menu' &&
+        !pausedRef.current &&
+        !controlsOpenRef.current
+      ) {
+        if (activeSequenceIdRef.current !== null) {
+          e.preventDefault();
+          advanceDialogueRef.current();
+          return;
+        }
       }
 
       if (modeRef.current === 'menu' && (e.code === 'Enter' || e.code === 'Space') && !controlsOpenRef.current) {
@@ -202,7 +309,19 @@ export default function App() {
         return;
       }
 
-      if (modeRef.current !== 'free' || pausedRef.current || controlsOpenRef.current) {
+      // While docked during the opening dialogue, block flight & reset keys until dialogue completes
+      if (
+        modeRef.current !== 'free' ||
+        pausedRef.current ||
+        controlsOpenRef.current ||
+        flightLockedRef.current
+      ) {
+        return;
+      }
+
+      if (e.code === 'KeyR' && !e.repeat) {
+        e.preventDefault();
+        handleResetShip();
         return;
       }
 
@@ -241,13 +360,24 @@ export default function App() {
       {/* Isolated WebGL Canvas Mount Container */}
       <div ref={mountRef} className="fixed inset-0 w-full h-full" />
 
+      {/* Brief Cinema Spacetime Wormhole Portal Flash Overlay */}
+      {telemetry.portalFlash > 0.01 && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-30 pointer-events-none bg-gradient-radial from-[#e8f4ff] via-[#8bb8ff] to-[#1a1848]"
+          style={{
+            backgroundColor: '#cde4ff',
+            opacity: Math.min(0.82, telemetry.portalFlash * 0.82),
+          }}
+        />
+      )}
+
       {webglError && <WebGLFallback reason={webglError} />}
 
       {!webglError && mode === 'menu' && (
         <TitleOverlay
           audioEnabled={audioEnabled}
           quality={quality}
-          onStartCruise={() => handleSetMode('cruise')}
           onStartFreeFlight={() => handleSetMode('free')}
           onOpenControls={() => setControlsOpen(true)}
           onToggleAudio={handleToggleAudio}
@@ -260,17 +390,28 @@ export default function App() {
           <FlightHud
             mode={mode}
             telemetry={telemetry}
+            flightLocked={flightLocked}
             audioEnabled={audioEnabled}
+            dialogueActive={Boolean(dialogue.activeDialogue)}
             quality={quality}
             isTouchDevice={isTouchDevice}
             onTogglePause={handleTogglePause}
             onToggleAudio={handleToggleAudio}
-            onSwitchMode={(next) => handleSetMode(next)}
+            onToggleComms={handleToggleComms}
             onResetShip={handleResetShip}
             onChangeQuality={handleChangeQuality}
           />
 
-          {isTouchDevice && !paused && (
+          <DialogueBox
+            dialogue={dialogue.activeDialogue}
+            mode={mode}
+            paused={paused}
+            isTouchDevice={isTouchDevice}
+            onAdvance={dialogue.advance}
+            onSkip={dialogue.skip}
+          />
+
+          {isTouchDevice && !paused && !flightLocked && (
             <TouchControls
               mode={mode}
               onControlPatch={handleControlPatch}
@@ -282,11 +423,9 @@ export default function App() {
 
       {!webglError && paused && mode !== 'menu' && !controlsOpen && (
         <PauseModal
-          mode={mode}
           audioEnabled={audioEnabled}
           quality={quality}
           onResume={handleTogglePause}
-          onSwitchMode={(next) => handleSetMode(next)}
           onResetShip={handleResetShip}
           onToggleAudio={handleToggleAudio}
           onChangeQuality={handleChangeQuality}

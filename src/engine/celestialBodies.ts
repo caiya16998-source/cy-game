@@ -17,6 +17,14 @@ export interface BlackHoleRig {
   dispose: () => void;
 }
 
+export interface AzurePlanetRig {
+  group: THREE.Group;
+  center: THREE.Vector3;
+  radius: number;
+  update: (dt: number) => void;
+  dispose: () => void;
+}
+
 /**
  * Builds humanity's homeworld — 3D Earth (地球):
  * - High-resolution procedural continents, deep cerulean oceans with specular sun-glint, polar ice caps
@@ -193,6 +201,231 @@ export function createEarthBody(
     textures.roughnessMap.dispose();
     textures.cloudsMap.dispose();
     textures.nightLightsMap.dispose();
+  };
+
+  return {
+    group,
+    center: position.clone(),
+    radius,
+    update,
+    dispose,
+  };
+}
+
+/**
+ * Builds the massive Azure Ocean World (蔚蓝星球) encountered after emerging from the
+ * Black Hole & Spacetime Storm corridor:
+ * - Deep cerulean & sapphire oceans with subtle shallow turquoise currents
+ * - Multi-layered slowly drifting procedural white cloud deck
+ * - Luminous azure Rayleigh atmospheric Fresnel rim halo
+ */
+export function createAzurePlanetBody(
+  position: THREE.Vector3,
+  radius: number,
+  sunDirection: THREE.Vector3,
+  maxAnisotropy: number,
+): AzurePlanetRig {
+  const group = new THREE.Group();
+  group.name = 'AzureOceanPlanet';
+  group.position.copy(position);
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  const textures: THREE.Texture[] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometries.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    materials.push(m);
+    return m;
+  };
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    textures.push(t);
+    return t;
+  };
+
+  // Generate dedicated high-res sapphire ocean + drifting cloud CanvasTextures
+  const makeOceanTex = (): THREE.CanvasTexture => {
+    const w = 1024;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    // Deep azure ocean latitude gradient (polar pale ice -> rich sapphire -> equatorial cyan-blue)
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0.0, '#cfe8fa');
+    grad.addColorStop(0.08, '#5aa4e6');
+    grad.addColorStop(0.26, '#1455a6');
+    grad.addColorStop(0.5, '#0c3f8a');
+    grad.addColorStop(0.74, '#1455a6');
+    grad.addColorStop(0.92, '#5aa4e6');
+    grad.addColorStop(1.0, '#cfe8fa');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle deep-sea current swirls & turquoise archipelago shoals
+    for (let i = 0; i < 42; i++) {
+      const cx = ((i * 197) % w);
+      const cy = 65 + ((i * 89) % (h - 130));
+      const rx = 55 + (i % 5) * 34;
+      const ry = 22 + (i % 4) * 14;
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
+      if (i % 3 === 0) {
+        g.addColorStop(0, 'rgba(56, 178, 224, 0.34)');
+        g.addColorStop(0.55, 'rgba(26, 118, 194, 0.16)');
+        g.addColorStop(1, 'rgba(12, 63, 138, 0)');
+      } else {
+        g.addColorStop(0, 'rgba(9, 44, 102, 0.35)');
+        g.addColorStop(1, 'rgba(12, 63, 138, 0)');
+      }
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, (i % 7) * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = Math.max(1, maxAnisotropy);
+    return tex;
+  };
+
+  const makeCloudTex = (): THREE.CanvasTexture => {
+    const w = 1024;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
+
+    // Sweeping cyclone bands and fluffy trade-wind cloud systems
+    for (let i = 0; i < 95; i++) {
+      const cx = (i * 131 + 40) % w;
+      const cy = 38 + ((i * 73) % (h - 76));
+      const rx = 38 + (i % 6) * 28;
+      const ry = 10 + (i % 4) * 8;
+      const alpha = 0.28 + (i % 5) * 0.11;
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
+      g.addColorStop(0, `rgba(244, 250, 255, ${alpha})`);
+      g.addColorStop(0.55, `rgba(222, 240, 255, ${alpha * 0.52})`);
+      g.addColorStop(1, 'rgba(222, 240, 255, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, ((i % 5) - 2) * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = Math.max(1, maxAnisotropy);
+    return tex;
+  };
+
+  const oceanTex = trackTex(makeOceanTex());
+  const cloudTex = trackTex(makeCloudTex());
+
+  const axialTilt = new THREE.Group();
+  axialTilt.rotation.set(0.14, 0, -0.22);
+  group.add(axialTilt);
+
+  // 1. Primary Ocean Sphere
+  const surfaceGeo = trackGeo(new THREE.SphereGeometry(radius, 72, 48));
+  const surfaceMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: oceanTex,
+      roughness: 0.42,
+      metalness: 0.12,
+      envMapIntensity: 0.22,
+    }),
+  );
+  const surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
+  axialTilt.add(surfaceMesh);
+
+  // 2. Drifting White Cloud Shell (inner + outer thin cirrus for parallax)
+  const cloudGeo = trackGeo(new THREE.SphereGeometry(radius * 1.014, 64, 44));
+  const cloudMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: cloudTex,
+      transparent: true,
+      opacity: 0.92,
+      roughness: 0.92,
+      metalness: 0.0,
+      depthWrite: false,
+      envMapIntensity: 0.12,
+    }),
+  );
+  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+  axialTilt.add(cloudMesh);
+
+  // 3. Radiant Azure Atmospheric Scattering Halo
+  const atmoGeo = trackGeo(new THREE.SphereGeometry(radius * 1.052, 64, 48));
+  const atmoMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uSunDir: { value: sunDirection.clone().normalize() },
+        uDayGlow: { value: new THREE.Color('#7cd0ff') },
+        uLimbGlow: { value: new THREE.Color('#1d6fd6') },
+      },
+      vertexShader: `
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uSunDir;
+        uniform vec3 uDayGlow;
+        uniform vec3 uLimbGlow;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float ndotv = max(dot(N, V), 0.0);
+          float fresnel = pow(1.0 - ndotv, 2.9);
+
+          float sunDot = dot(N, normalize(uSunDir));
+          float sunlit = smoothstep(-0.22, 0.45, sunDot);
+          float twilight = smoothstep(-0.55, 0.12, sunDot) * 0.28;
+
+          vec3 col = mix(uLimbGlow, uDayGlow, sunlit);
+          float alpha = fresnel * (sunlit * 0.84 + twilight);
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.9));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+    }),
+  );
+  const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
+  group.add(atmoMesh);
+
+  const update = (dt: number) => {
+    surfaceMesh.rotation.y += dt * 0.008;
+    cloudMesh.rotation.y += dt * 0.015;
+    cloudMesh.rotation.x += dt * 0.0012;
+  };
+
+  const dispose = () => {
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+    textures.forEach((t) => t.dispose());
   };
 
   return {
@@ -387,22 +620,26 @@ export function createBlackHoleBody(
           // Doppler beaming asymmetry (approaching side slightly hotter & brighter)
           float doppler = 0.78 + 0.32 * cos(angle + 0.8);
 
-          // Palette: incandescent pale cream-gold -> molten amber -> deep burnt orange-brown
-          vec3 coreWhite = vec3(1.0, 0.94, 0.78);
-          vec3 amber = vec3(0.96, 0.54, 0.16);
-          vec3 deepRust = vec3(0.42, 0.13, 0.04);
-          vec3 coldBlueStreaks = vec3(0.62, 0.82, 1.0);
+          // Palette: incandescent core -> molten orange-amber -> deep crimson-red -> cosmic blue-violet outer filaments
+          vec3 coreWhite = vec3(1.0, 0.94, 0.80);
+          vec3 moltenOrange = vec3(0.96, 0.50, 0.14);
+          vec3 darkCrimson = vec3(0.56, 0.10, 0.18);
+          vec3 cosmicViolet = vec3(0.38, 0.24, 0.78);
+          vec3 electricBlue = vec3(0.45, 0.76, 1.0);
 
-          vec3 col = mix(deepRust, amber, clamp(crispStrands * 1.35 + (1.0 - r) * 0.35, 0.0, 1.0));
-          col = mix(col, coreWhite, clamp(innerHot * 1.15 + pow(crispStrands, 3.0) * (1.0 - r) * 0.55, 0.0, 1.0));
+          vec3 col = mix(darkCrimson, moltenOrange, clamp(crispStrands * 1.25 + (1.0 - r) * 0.35, 0.0, 1.0));
+          // Outer & mid-shear blue-violet relativistic cosmic energy bands
+          float violetWave = smoothstep(0.22, 0.82, r) * (0.45 + 0.55 * sin(angle * 2.0 - r * 7.0 + uTime * 0.6));
+          col = mix(col, cosmicViolet, clamp(violetWave * 0.62, 0.0, 0.68));
+          col = mix(col, coreWhite, clamp(innerHot * 1.18 + pow(crispStrands, 3.0) * (1.0 - r) * 0.55, 0.0, 1.0));
 
-          // Subtle relativistic blue-white sheared reflection band on the approaching foreground disk quadrant
-          float blueBand = exp(-pow(angle + 1.45, 2.0) * 2.8) * smoothstep(0.12, 0.55, r) * (1.0 - r) * crispStrands;
-          col = mix(col, coldBlueStreaks, clamp(blueBand * 0.75, 0.0, 0.75));
+          // Relativistic blue-white sheared reflection band on the approaching foreground disk quadrant
+          float blueBand = exp(-pow(angle + 1.45, 2.0) * 2.5) * smoothstep(0.10, 0.62, r) * (1.0 - r * 0.7) * crispStrands;
+          col = mix(col, electricBlue, clamp(blueBand * 0.82, 0.0, 0.82));
 
-          float alpha = innerRamp * outerFade * (0.28 + crispStrands * 0.78) * doppler;
+          float alpha = innerRamp * outerFade * (0.30 + crispStrands * 0.78) * doppler;
           // Restrained luminance so our cinema bloom only kisses the hottest inner edge
-          gl_FragColor = vec4(col * (0.78 + innerHot * 0.34), clamp(alpha, 0.0, 0.92));
+          gl_FragColor = vec4(col * (0.80 + innerHot * 0.34), clamp(alpha, 0.0, 0.92));
         }
       `,
       transparent: true,
@@ -484,23 +721,28 @@ export function createBlackHoleBody(
           float fineLines = 0.55 + 0.45 * sin(r * 135.0 + strandNoise * 3.0 - uTime * 1.2);
           float archDensity = radialArch * innerCut * archMask * (0.48 + 0.52 * fineLines);
 
-          // Razor-fine concentric outer Einstein gravitational-lensing photon arcs (just like the reference image!)
-          float ring1 = exp(-pow((r - ehR * 1.72) / 0.0055, 2.0)) * upperMask * 0.45;
-          float ring2 = exp(-pow((r - ehR * 1.88) / 0.0042, 2.0)) * upperMask * 0.30;
-          float ring3 = exp(-pow((r - ehR * 2.04) / 0.0038, 2.0)) * upperMask * 0.18;
-          float ghostRings = ring1 + ring2 + ring3;
+          // Razor-fine concentric outer Einstein gravitational-lensing photon arcs & warped spacetime ripples
+          float ring1 = exp(-pow((r - ehR * 1.72) / 0.006, 2.0)) * upperMask * 0.50;
+          float ring2 = exp(-pow((r - ehR * 1.90) / 0.0048, 2.0)) * upperMask * 0.36;
+          float ring3 = exp(-pow((r - ehR * 2.12) / 0.0044, 2.0)) * (0.45 + 0.55 * archMask) * 0.26;
+          // Stretched background star-lensing tangential streaks around outer gravity well
+          float warpStreak =
+            exp(-pow((r - ehR * 2.38) / 0.09, 2.0)) *
+            pow(0.5 + 0.5 * sin(ang * 14.0 + r * 26.0 - uTime * 1.4), 5.0) *
+            0.34;
+          float ghostRings = ring1 + ring2 + ring3 + warpStreak;
 
-          // Subtle soft outer gravitational dust glow
-          float softAura = exp(-pow((r - ehR * 1.15) / 0.45, 2.0)) * innerCut * 0.16;
+          // Subtle soft outer gravitational dust & blue-violet bending aura
+          float softAura = exp(-pow((r - ehR * 1.25) / 0.48, 2.0)) * innerCut * 0.20;
 
-          vec3 amber = vec3(0.95, 0.52, 0.16);
-          vec3 warmGold = vec3(1.0, 0.85, 0.58);
-          vec3 fineWhite = vec3(0.92, 0.82, 0.68);
+          vec3 crimsonAmber = vec3(0.88, 0.34, 0.18);
+          vec3 warmGold = vec3(1.0, 0.84, 0.56);
+          vec3 lensVioletBlue = vec3(0.52, 0.62, 1.0);
 
-          vec3 col = mix(amber, warmGold, clamp(radialArch * fineLines, 0.0, 1.0));
-          col = col * archDensity + fineWhite * ghostRings + amber * softAura;
+          vec3 col = mix(crimsonAmber, warmGold, clamp(radialArch * fineLines, 0.0, 1.0));
+          col = col * archDensity + mix(warmGold, lensVioletBlue, 0.58) * ghostRings + lensVioletBlue * softAura;
 
-          float alpha = clamp(archDensity * 0.82 + ghostRings + softAura, 0.0, 0.95);
+          float alpha = clamp(archDensity * 0.84 + ghostRings + softAura, 0.0, 0.95);
           if (alpha < 0.008) discard;
 
           gl_FragColor = vec4(col * 0.88, alpha);

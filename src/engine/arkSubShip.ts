@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PBRTextureSet } from './textures';
 
 export interface ArkSubShipRig {
@@ -13,9 +14,13 @@ export interface ArkSubShipOptions {
 
 export interface ArkEscortFleetRig {
   group: THREE.Group;
-  update: (elapsedTime: number) => void;
+  shipCount: number;
+  update: (elapsedTime: number, shipPosition?: THREE.Vector3) => void;
   dispose: () => void;
 }
+
+/** Strict fleet specification: 19 waiting sister Ark Sub-Ships (excluding the player's ship) */
+export const ARK_ESCORT_SHIP_COUNT = 19;
 
 interface HexStation {
   z: number;
@@ -791,10 +796,13 @@ export function createArkSubShip(
 }
 
 /**
- * Stations 20 identical sister Ark battleships near the Ark Mothership in two neat,
- * disciplined battle rows (10 ships per row), each scaled to 2x the player's ship size,
- * all oriented with bows locked directly onto the distant Alien Hostile Fleet on the horizon.
- * Shares geometry & PBR materials across the 20-ship fleet for optimal GPU/VRAM efficiency.
+ * Stations STRICTLY 19 identical sister Ark Sub-Ships around the Ark Mothership
+ * waiting for the player's arrival, arranged in a layered 3-tier spatial arc formation
+ * (Lower Vanguard Arc: 7 + Mid Main Crescent: 7 + Upper Command Arc: 5 = 19 ships).
+ *
+ * - All 19 ships clone from a single master prototype (shared GPU geometries, textures & materials).
+ * - Wide inter-ship spacing guarantees zero overlap and clear individual legibility from every angle.
+ * - Gentle individualized zero-G hover bobbing & subtle attitude drift.
  */
 export function createArkEscortFleet(
   armorTextures: PBRTextureSet,
@@ -802,86 +810,146 @@ export function createArkEscortFleet(
   enemyDirection: THREE.Vector3,
 ): ArkEscortFleetRig {
   const group = new THREE.Group();
-  group.name = 'ArkEscortFleet';
+  group.name = 'ArkEscortFleet_19';
 
-  // Orthonormal tactical basis oriented toward the distant Alien Hostile Fleet
-  const forward = enemyDirection.clone().normalize();
-  const worldUp = new THREE.Vector3(0, 1, 0);
-  const right = new THREE.Vector3().crossVectors(forward, worldUp).normalize();
-  const up = new THREE.Vector3().crossVectors(right, forward).normalize();
-
-  // Anchor the 2x10 battleline cleanly outside the Mothership's rotating arms on the enemy-facing flank
-  const formationAnchor = mothershipCenter
-    .clone()
-    .addScaledVector(forward, 720)
-    .addScaledVector(up, 42);
-
-  // Single master prototype so all 20 ships share geometries, textures, and shader materials
+  // Single master prototype: bake each mesh's transform into geometry grouped by material,
+  // then render all 19 sister ships with ~9 GPU InstancedMeshes instead of 1,700+ draw calls!
   const prototype = createArkSubShip(armorTextures, { includePointLight: false });
-  // Set combat-readiness idle thrust geometry scale before cloning
-  prototype.updateEngines(0.38, false, 0);
+  prototype.updateEngines(0.48, false, 0);
+  prototype.group.updateMatrixWorld(true);
 
-  const shipScale = 2.0; // 2x size of the player's sub-ship
-  const rows = 2;
-  const cols = 10;
-  const lateralSpacing = 44; // Clean, orderly spacing between adjacent 2x-scale hulls
-  const rowDepthSpacing = 115; // Distance between front rank and rear rank
-  const rowHeightStep = 36; // Slight vertical tiering so both neat rows read clearly from afar
+  const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  prototype.group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (!mat) return;
+    const rawGeo = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+    rawGeo.applyMatrix4(obj.matrixWorld);
+    // Keep strictly position + normal + uv so mergeGeometries succeeds cleanly across every part
+    for (const key of Object.keys(rawGeo.attributes)) {
+      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+        rawGeo.deleteAttribute(key);
+      }
+    }
+    if (!rawGeo.attributes.normal) rawGeo.computeVertexNormals();
+    if (!rawGeo.attributes.uv) {
+      const count = rawGeo.attributes.position.count;
+      rawGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    const list = byMaterial.get(mat);
+    if (list) list.push(rawGeo);
+    else byMaterial.set(mat, [rawGeo]);
+  });
+
+  const mergedGeos: THREE.BufferGeometry[] = [];
+  const instancedBatches: THREE.InstancedMesh[] = [];
+
+  for (const [mat, geos] of byMaterial.entries()) {
+    const merged = mergeGeometries(geos, false);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    mergedGeos.push(merged);
+    const im = new THREE.InstancedMesh(merged, mat, ARK_ESCORT_SHIP_COUNT);
+    im.frustumCulled = false;
+    group.add(im);
+    instancedBatches.push(im);
+  }
+
+  // Approach-facing horizontal basis: 3-tier spatial arc around Mothership's +Z arrival flank
+  const shipScale = 2.35;
+  const tiers: Array<{ count: number; radius: number; yOffset: number; maxAngleDeg: number }> = [
+    { count: 7, radius: 700, yOffset: -120, maxAngleDeg: 64 }, // Lower Vanguard Arc (7)
+    { count: 7, radius: 795, yOffset: 24, maxAngleDeg: 70 },   // Mid Main Crescent (7)
+    { count: 5, radius: 730, yOffset: 170, maxAngleDeg: 50 },  // Upper Command Arc (5)
+  ]; // Strict total: 7 + 7 + 5 = 19 sister Ark Sub-Ships
 
   const ships: Array<{
-    obj: THREE.Object3D;
+    anchor: THREE.Object3D;
     basePos: THREE.Vector3;
+    baseRotY: number;
     phase: number;
   }> = [];
 
+  const focusForward = enemyDirection.clone().normalize();
   const lookTarget = new THREE.Vector3();
+  let shipIndex = 0;
 
-  for (let r = 0; r < rows; r++) {
-    const fOff = (0.5 - r) * rowDepthSpacing; // Row 0 in front (+57.5), Row 1 neatly behind (-57.5)
-    const uOff = r * rowHeightStep; // Row 1 elevated slightly above Row 0 like a classic space naval formation
+  for (const tier of tiers) {
+    for (let i = 0; i < tier.count; i++) {
+      const frac = tier.count > 1 ? i / (tier.count - 1) - 0.5 : 0;
+      const angleRad = THREE.MathUtils.degToRad(frac * 2 * tier.maxAngleDeg);
 
-    for (let c = 0; c < cols; c++) {
-      const rOff = (c - (cols - 1) * 0.5) * lateralSpacing;
-      const shipObj = prototype.group.clone(true);
-      shipObj.scale.setScalar(shipScale);
+      const x = mothershipCenter.x + Math.sin(angleRad) * tier.radius;
+      const y = mothershipCenter.y + tier.yOffset + Math.cos(angleRad * 1.4) * 18;
+      const z = mothershipCenter.z + Math.cos(angleRad) * tier.radius;
 
-      const basePos = formationAnchor
-        .clone()
-        .addScaledVector(forward, fOff)
-        .addScaledVector(right, rOff)
-        .addScaledVector(up, uOff);
+      const anchor = new THREE.Object3D();
+      anchor.name = `ArkSisterShip_${String(shipIndex + 1).padStart(2, '0')}`;
+      anchor.scale.setScalar(shipScale);
 
-      shipObj.position.copy(basePos);
-      // Ark Sub-Ship bow is local -Z; Three.js Object3D.lookAt aligns +Z with target,
-      // so looking at (basePos - forward) points every ship's bow (-Z) straight at the Alien Hostile Fleet
-      lookTarget.copy(basePos).sub(forward);
-      shipObj.lookAt(lookTarget);
+      const basePos = new THREE.Vector3(x, y, z);
+      anchor.position.copy(basePos);
+      lookTarget.copy(basePos).sub(focusForward);
+      anchor.lookAt(lookTarget);
+      anchor.updateMatrix();
+      group.add(anchor);
 
-      group.add(shipObj);
+      for (let b = 0; b < instancedBatches.length; b++) {
+        instancedBatches[b].setMatrixAt(shipIndex, anchor.matrix);
+      }
+
       ships.push({
-        obj: shipObj,
+        anchor,
         basePos,
-        phase: (r * cols + c) * 0.45,
+        baseRotY: anchor.rotation.y,
+        phase: shipIndex * 0.53,
       });
+      shipIndex++;
     }
   }
 
-  const update = (elapsedTime: number) => {
-    // Animate shared combat-standby thruster plume shader across all 20 ships in one call
-    const idlePulse = 0.36 + Math.sin(elapsedTime * 1.2) * 0.03;
+  for (let b = 0; b < instancedBatches.length; b++) {
+    instancedBatches[b].instanceMatrix.needsUpdate = true;
+  }
+
+  if (ships.length !== ARK_ESCORT_SHIP_COUNT) {
+    throw new Error(`Expected strictly ${ARK_ESCORT_SHIP_COUNT} escort ships, built ${ships.length}`);
+  }
+
+  const update = (elapsedTime: number, shipPosition?: THREE.Vector3) => {
+    // Skip GPU submission when far beyond visual horizon of the Mothership sector
+    if (shipPosition && shipPosition.distanceTo(mothershipCenter) > 7600) {
+      group.visible = false;
+      return;
+    }
+    group.visible = true;
+
+    const idlePulse = 0.48 + Math.sin(elapsedTime * 1.15) * 0.04;
     prototype.updateEngines(idlePulse, false, elapsedTime);
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      // Subtle disciplined zero-G station-keeping hover preserving razor-neat 2x10 rank alignment
-      const bobY = Math.sin(elapsedTime * 0.48 + s.phase) * 0.85;
-      s.obj.position.set(s.basePos.x, s.basePos.y + bobY, s.basePos.z);
+      const bobY = Math.sin(elapsedTime * 0.45 + s.phase) * 2.1;
+      const driftX = Math.cos(elapsedTime * 0.28 + s.phase) * 0.85;
+      s.anchor.position.set(s.basePos.x + driftX, s.basePos.y + bobY, s.basePos.z);
+      s.anchor.rotation.z = Math.sin(elapsedTime * 0.34 + s.phase) * 0.035;
+      s.anchor.rotation.y = s.baseRotY + Math.cos(elapsedTime * 0.24 + s.phase) * 0.018;
+      s.anchor.updateMatrix();
+
+      for (let b = 0; b < instancedBatches.length; b++) {
+        instancedBatches[b].setMatrixAt(i, s.anchor.matrix);
+      }
+    }
+
+    for (let b = 0; b < instancedBatches.length; b++) {
+      instancedBatches[b].instanceMatrix.needsUpdate = true;
     }
   };
 
   const dispose = () => {
+    mergedGeos.forEach((g) => g.dispose());
     prototype.dispose();
   };
 
-  return { group, update, dispose };
+  return { group, shipCount: ships.length, update, dispose };
 }
