@@ -132,6 +132,7 @@ export class SpaceEngine {
     joyY: 0,
   };
 
+  private resizeObserver: ResizeObserver | null = null;
   private handleResizeBound: () => void;
   private handleVisibilityBound: () => void;
   private handleContextLostBound: (e: Event) => void;
@@ -386,6 +387,13 @@ export class SpaceEngine {
     }
 
     window.addEventListener('resize', this.handleResizeBound);
+    window.addEventListener('orientationchange', this.handleResizeBound);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.handleResize();
+      });
+      this.resizeObserver.observe(this.container);
+    }
     document.addEventListener('visibilitychange', this.handleVisibilityBound);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLostBound);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestoredBound);
@@ -646,6 +654,10 @@ export class SpaceEngine {
     this.controls.brake = false;
     this.controls.joyX = 0;
     this.controls.joyY = 0;
+  }
+
+  public resize() {
+    this.handleResize();
   }
 
   private handleResize() {
@@ -1002,7 +1014,10 @@ export class SpaceEngine {
       this.warmupTimerId = null;
     }
 
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResizeBound);
+    window.removeEventListener('orientationchange', this.handleResizeBound);
     document.removeEventListener('visibilitychange', this.handleVisibilityBound);
 
     if (this.renderer?.domElement) {

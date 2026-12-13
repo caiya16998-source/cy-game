@@ -4,16 +4,18 @@ import { ControlState, GameMode } from '../types/game';
 
 interface TouchControlsProps {
   mode: GameMode;
+  rotatedLandscape?: boolean;
   onControlPatch: (patch: Partial<ControlState>) => void;
   onTogglePause: () => void;
 }
 
 /**
  * Translucent mobile/tablet virtual flight joystick (left) and thrust/brake/pause buttons (right).
- * Designed to stay completely out of the central 3D sightline in both landscape and portrait layouts.
+ * Designed to stay completely out of the central 3D sightline in both native and auto-rotated landscape.
  */
 export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
   mode,
+  rotatedLandscape = false,
   onControlPatch,
   onTogglePause,
 }) => {
@@ -33,8 +35,11 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    const rawDx = clientX - cx;
+    const rawDy = clientY - cy;
+    // When stage is CSS-rotated 90deg clockwise, local +X aligns with physical +Y and local +Y with physical -X
+    let dx = rotatedLandscape ? rawDy : rawDx;
+    let dy = rotatedLandscape ? -rawDx : rawDy;
     const dist = Math.hypot(dx, dy);
     if (dist > maxRadius) {
       dx = (dx / dist) * maxRadius;
@@ -72,7 +77,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
   };
 
   return (
-    <div className="fixed inset-x-0 bottom-0 z-20 pointer-events-none flex items-end justify-between px-5 pb-14 sm:px-8 sm:pb-10">
+    <div className="fixed inset-x-0 bottom-0 z-20 pointer-events-none flex items-end justify-between px-5 pb-4 sm:px-8 sm:pb-6">
       {/* Left Virtual Direction Joystick */}
       <div
         ref={padRef}

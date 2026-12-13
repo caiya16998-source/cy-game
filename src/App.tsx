@@ -8,6 +8,7 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { EncounterDialogueKey } from './engine/encounterManager';
 import { SpaceEngine } from './engine/spaceEngine';
+import { useMobileLandscape } from './hooks/useMobileLandscape';
 import {
   COMMS_PREVIEW_SEQUENCE,
   ENCOUNTER_COMBAT_2_SEQUENCE,
@@ -128,9 +129,32 @@ export default function App() {
   const [controlsOpen, setControlsOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [quality, setQuality] = useState<QualityLevel>(() => detectDefaultQuality());
-  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchSupport());
+  const {
+    isMobileOrTablet,
+    isForcedLandscape,
+    viewportWidth,
+    viewportHeight,
+    requestLandscapeExperience,
+  } = useMobileLandscape();
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(
+    () => detectTouchSupport() || isMobileOrTablet,
+  );
   const [webglError, setWebglError] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<FlightTelemetry>(INITIAL_TELEMETRY);
+
+  useEffect(() => {
+    if (isMobileOrTablet) {
+      setIsTouchDevice(true);
+    }
+  }, [isMobileOrTablet]);
+
+  // Immediately re-sync Three.js renderer aspect ratio whenever auto-landscape toggles or viewport changes
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      engineRef.current?.resize();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [isForcedLandscape, viewportWidth, viewportHeight]);
 
   const handleSequenceComplete = useCallback((sequenceId: string) => {
     if (sequenceId === INTRO_DEPARTURE_SEQUENCE.id) {
@@ -249,11 +273,14 @@ export default function App() {
     const handleAudioUnlock = () => {
       audio.unlockIfEnabled();
     };
-    const handleTouchFirst = () => setIsTouchDevice(true);
-    window.addEventListener('pointerdown', handleAudioUnlock, { passive: true });
-    window.addEventListener('keydown', handleAudioUnlock, { passive: true });
-    window.addEventListener('touchstart', handleAudioUnlock, { passive: true });
-    window.addEventListener('touchstart', handleTouchFirst, { passive: true, once: true });
+      const handleTouchFirst = () => {
+        setIsTouchDevice(true);
+        requestLandscapeExperience();
+      };
+      window.addEventListener('pointerdown', handleAudioUnlock, { passive: true });
+      window.addEventListener('keydown', handleAudioUnlock, { passive: true });
+      window.addEventListener('touchstart', handleAudioUnlock, { passive: true });
+      window.addEventListener('touchstart', handleTouchFirst, { passive: true, once: true });
 
     return () => {
       window.removeEventListener('pointerdown', handleAudioUnlock);
@@ -279,6 +306,7 @@ export default function App() {
         setFlightLocked(false);
         engineRef.current?.setMode('menu', false);
       } else {
+        requestLandscapeExperience();
         // Start docked & stationary beside Earth while playing the 4-line opening guided dialogue
         setFlightLocked(true);
         engineRef.current?.setMode('free', true);
@@ -290,7 +318,7 @@ export default function App() {
       audioRef.current?.setMode(nextMode);
       audioRef.current?.setPaused(false);
     },
-    [dialogue],
+    [dialogue, requestLandscapeExperience],
   );
 
   const handleToggleComms = useCallback(() => {
@@ -469,8 +497,23 @@ export default function App() {
     };
   }, [handleResetShip, handleSetMode, handleTogglePause]);
 
+  const stageStyle = isForcedLandscape
+    ? ({
+        position: 'fixed',
+        top: '50%',
+        left: '50%',
+        width: `${viewportHeight}px`,
+        height: `${viewportWidth}px`,
+        transform: 'translate(-50%, -50%) rotate(90deg)',
+        transformOrigin: 'center center',
+      } as const)
+    : undefined;
+
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#04060b]">
+    <div
+      style={stageStyle}
+      className="relative w-full h-full overflow-hidden bg-[#04060b]"
+    >
       {/* Isolated WebGL Canvas Mount Container */}
       <div ref={mountRef} className="fixed inset-0 w-full h-full" />
 
@@ -520,6 +563,7 @@ export default function App() {
             mode={mode}
             encounter={telemetry.encounter}
             flightLocked={flightLocked}
+            isTouchDevice={isTouchDevice}
             onFireRedLaser={handleFireRedLaser}
             onFireMissile={handleFireMissile}
           />
@@ -536,6 +580,7 @@ export default function App() {
           {isTouchDevice && !paused && !flightLocked && !telemetry.encounter.autopilotActive && (
             <TouchControls
               mode={mode}
+              rotatedLandscape={isForcedLandscape}
               onControlPatch={handleControlPatch}
               onTogglePause={handleTogglePause}
             />

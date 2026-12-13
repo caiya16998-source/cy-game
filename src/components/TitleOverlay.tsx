@@ -26,7 +26,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
   onChangeQuality,
 }) => {
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10 md:p-14 pointer-events-none">
+    <div className="fixed inset-0 z-20 flex flex-col justify-between px-5 py-4 sm:p-8 md:p-14 pointer-events-none overflow-y-auto">
       {/* Subtle left-edge contrast scrim so typography stays crisp against nebula without dulling the 3D center */}
       <div
         className="fixed inset-0 pointer-events-none"
@@ -37,9 +37,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
       />
 
       {/* Top quiet utility bar */}
-      <div className="relative z-10 flex items-center justify-between gap-4">
+      <div className="relative z-10 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 text-xs tracking-[0.22em] text-slate-400">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="text-slate-300">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="text-slate-300 shrink-0">
             <path d="M12 2V22M5 12H19" stroke="currentColor" strokeWidth="1.25" />
             <rect x="9.5" y="9.5" width="5" height="5" stroke="currentColor" strokeWidth="1.1" />
           </svg>
@@ -80,27 +80,27 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
         </div>
       </div>
 
-      {/* Main Title Lockup & Three Actions */}
-      <div className="relative z-10 max-w-lg my-auto pointer-events-auto">
-        <div className="w-12 h-px bg-slate-300/45 mb-6" />
+      {/* Main Title Lockup & Actions */}
+      <div className="relative z-10 max-w-lg my-auto py-2 pointer-events-auto">
+        <div className="w-12 h-px bg-slate-300/45 mb-3 sm:mb-5" />
 
-        <h1 className="text-3xl sm:text-5xl font-light tracking-[0.14em] text-slate-50 leading-tight [text-wrap:balance]">
+        <h1 className="text-2xl sm:text-4xl md:text-5xl font-light tracking-[0.14em] text-slate-50 leading-tight [text-wrap:balance]">
           末日方舟：序章
         </h1>
 
-        <p className="mt-3 font-display-en text-sm sm:text-base tracking-[0.34em] text-slate-300/85 font-medium">
+        <p className="mt-2 sm:mt-3 font-display-en text-xs sm:text-base tracking-[0.34em] text-slate-300/85 font-medium">
           THE ARK: PROLOGUE
         </p>
 
-        <p className="mt-5 text-sm text-slate-300/75 leading-relaxed max-w-md font-light">
+        <p className="mt-3 sm:mt-5 text-xs sm:text-sm text-slate-300/75 leading-relaxed max-w-md font-light">
           驾驶哑光黑灰色的方舟子舰从蔚蓝地球启航，穿越广袤陨石带与黑洞时空通道，抵达深空彼岸的方舟母舰集结区。
         </p>
 
-        <div className="mt-9 flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="mt-5 sm:mt-8 flex flex-row items-center gap-3">
           <button
             type="button"
             onClick={onStartFreeFlight}
-            className="px-7 py-3 text-sm tracking-[0.2em] font-medium bg-slate-100 text-[#05080f] hover:bg-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
+            className="px-6 py-2.5 sm:px-7 sm:py-3 text-sm tracking-[0.2em] font-medium bg-slate-100 text-[#05080f] hover:bg-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
             开始游戏
           </button>
@@ -108,7 +108,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
           <button
             type="button"
             onClick={onOpenControls}
-            className="px-5 py-3 text-sm tracking-[0.18em] font-normal border border-slate-200/25 bg-[#080c16]/75 text-slate-200 hover:text-slate-50 hover:border-slate-200/55 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
+            className="px-5 py-2.5 sm:py-3 text-sm tracking-[0.18em] font-normal border border-slate-200/25 bg-[#080c16]/75 text-slate-200 hover:text-slate-50 hover:border-slate-200/55 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
             操作说明
           </button>
@@ -116,11 +116,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
       </div>
 
       {/* Bottom single-line control hint */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400/85">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 text-[11px] sm:text-xs text-slate-400/85 shrink-0">
         <span className="tracking-wider">
           W/S 加减速 · A/D 偏航 · ↑/↓ 俯仰 · Q/E 横滚 · Shift 推进 · Esc 暂停
         </span>
-        <span className="text-slate-500 whitespace-nowrap">支持桌面键盘与移动端触控</span>
+        <span className="text-slate-500 whitespace-nowrap">支持桌面键盘与移动端横屏触控</span>
       </div>
     </div>
   );

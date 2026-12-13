@@ -6,6 +6,7 @@ interface CombatHudProps {
   mode: GameMode;
   encounter: EncounterStatus;
   flightLocked: boolean;
+  isTouchDevice?: boolean;
   onFireRedLaser: () => void;
   onFireMissile: () => void;
 }
@@ -16,6 +17,7 @@ export const CombatHud: React.FC<CombatHudProps> = React.memo(({
   mode,
   encounter,
   flightLocked,
+  isTouchDevice = false,
   onFireRedLaser,
   onFireMissile,
 }) => {
@@ -210,7 +212,13 @@ export const CombatHud: React.FC<CombatHudProps> = React.memo(({
 
       {/* Bottom-Right: Dual Player Weapon Controls (Red Laser + Auto-Homing Missile) */}
       {showWeapons && (
-        <div className="fixed bottom-20 right-4 sm:bottom-20 sm:right-6 z-20 pointer-events-auto flex flex-col gap-2.5">
+        <div
+          className={`fixed z-20 pointer-events-auto flex flex-col gap-2 ${
+            isTouchDevice
+              ? 'bottom-5 right-44 sm:bottom-6 sm:right-48'
+              : 'bottom-20 right-4 sm:bottom-20 sm:right-6'
+          }`}
+        >
           {/* Weapon 1: Red Laser Button (distinct red styling, requires aiming at Dravok) */}
           <button
             type="button"
