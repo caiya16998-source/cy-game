@@ -19,7 +19,7 @@ const QUALITY_TEXT: Record<QualityLevel, string> = {
   high: '高画质',
 };
 
-export const PauseModal: React.FC<PauseModalProps> = ({
+export const PauseModal: React.FC<PauseModalProps> = React.memo(({
   audioEnabled,
   quality,
   onResume,
@@ -118,25 +118,28 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+PauseModal.displayName = 'PauseModal';
 
 interface ControlsModalProps {
   onClose: () => void;
 }
 
 const KEY_BINDINGS: Array<[string, string]> = [
-  ['W / S', '巡航加速 / 减速'],
+  ['W / S', '巡航前进 / 减速与倒推'],
   ['A / D', '向左 / 向右偏航转向'],
   ['↑ / ↓', '机头上仰 / 俯冲'],
   ['Q / E', '向左 / 向右横滚'],
   ['Shift', '短时推进加速'],
   ['Space', '平稳减速制动'],
+  ['J / K', '发射红色激光 / 自动追踪导弹'],
   ['F', '推进角色通讯对话'],
   ['R', '重置飞船与镜头位置'],
   ['Esc', '暂停 / 恢复航行'],
 ];
 
-export const ControlsModal: React.FC<ControlsModalProps> = ({ onClose }) => {
+export const ControlsModal: React.FC<ControlsModalProps> = React.memo(({ onClose }) => {
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04060b]/85 p-4">
       <div className="w-full max-w-md border border-slate-200/20 bg-[#080c15]/95 p-6 sm:p-8 text-slate-100">
@@ -184,7 +187,9 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ onClose }) => {
       </div>
     </div>
   );
-};
+});
+
+ControlsModal.displayName = 'ControlsModal';
 
 interface WebGLFallbackProps {
   reason: string;
@@ -193,9 +198,9 @@ interface WebGLFallbackProps {
 export const WebGLFallback: React.FC<WebGLFallbackProps> = ({ reason }) => (
   <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#04060b] p-6 text-center">
     <div className="max-w-md border border-slate-200/20 bg-[#080c15] p-8">
-      <h1 className="text-xl tracking-[0.18em] text-slate-100">末日方舟：深空巡航</h1>
+      <h1 className="text-xl tracking-[0.18em] text-slate-100">末日方舟：序章</h1>
       <p className="mt-2 font-display-en text-xs tracking-[0.28em] text-slate-400">
-        THE ARK: DEEP SPACE CRUISE
+        THE ARK: PROLOGUE
       </p>
       <p className="mt-6 text-sm text-slate-300 leading-relaxed">{reason}</p>
       <p className="mt-4 text-xs text-slate-400">

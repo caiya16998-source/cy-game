@@ -126,17 +126,43 @@ export const DialogueBox: React.FC<DialogueBoxProps> = React.memo(({
       <div
         onClick={handleBoxAction}
         className={`pointer-events-auto relative w-full max-w-2xl border bg-[#070b14]/88 transition-opacity duration-200 cursor-pointer select-none ${
-          character.isHologram ? 'border-cyan-200/30' : 'border-slate-200/22'
+          character.isAlien
+            ? 'border-purple-400/45'
+            : character.isHologram
+              ? 'border-cyan-200/30'
+              : 'border-slate-200/22'
         }`}
       >
         <div className="flex items-stretch gap-3.5 sm:gap-4 p-3 sm:p-4">
           {/* Character Portrait Frame */}
           <div
             className={`relative w-16 h-20 sm:w-20 sm:h-24 shrink-0 overflow-hidden border bg-[#0b1220] ${
-              character.isHologram ? 'border-cyan-300/45' : 'border-slate-200/25'
+              character.isAlien
+                ? 'border-purple-400/50 bg-[#10091c]'
+                : character.isHologram
+                  ? 'border-cyan-300/45'
+                  : 'border-slate-200/25'
             }`}
           >
-            {!showFallback ? (
+            {character.isAlien ? (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-[#0d0718] text-purple-300">
+                <svg width="46" height="46" viewBox="0 0 46 46" fill="none" aria-hidden="true">
+                  <polygon
+                    points="23,4 40,23 23,42 6,23"
+                    stroke="#c084fc"
+                    strokeWidth="1.2"
+                    fill="#3b0764"
+                    fillOpacity="0.45"
+                  />
+                  <circle cx="23" cy="23" r="6" stroke="#e879f9" strokeWidth="1.2" />
+                  <line x1="11" y1="23" x2="35" y2="23" stroke="#a855f7" strokeWidth="1" strokeOpacity="0.7" />
+                  <circle cx="23" cy="23" r="2" fill="#f5d0fe" />
+                </svg>
+                <span className="mt-1 font-telemetry text-[9px] tracking-[0.2em] text-purple-300/80">
+                  SIGNAL
+                </span>
+              </div>
+            ) : !showFallback ? (
               <img
                 src={character.avatarSrc}
                 alt={`${character.nameZh} — ${character.roleZh}`}
@@ -168,7 +194,11 @@ export const DialogueBox: React.FC<DialogueBoxProps> = React.memo(({
               <div className="flex items-baseline gap-2 min-w-0">
                 <span
                   className={`text-sm sm:text-base font-medium tracking-[0.14em] whitespace-nowrap ${
-                    character.isHologram ? 'text-cyan-100' : 'text-slate-100'
+                    character.isAlien
+                      ? 'text-purple-200'
+                      : character.isHologram
+                        ? 'text-cyan-100'
+                        : 'text-slate-100'
                   }`}
                 >
                   {character.nameZh}
@@ -227,7 +257,11 @@ export const DialogueBox: React.FC<DialogueBoxProps> = React.memo(({
           <div className="h-[2px] w-full bg-slate-200/10 overflow-hidden">
             <div
               className={`h-full origin-left transition-transform duration-75 ${
-                character.isHologram ? 'bg-cyan-300/65' : 'bg-slate-200/55'
+                character.isAlien
+                  ? 'bg-purple-400/75'
+                  : character.isHologram
+                    ? 'bg-cyan-300/65'
+                    : 'bg-slate-200/55'
               }`}
               style={{ transform: `scaleX(${Math.max(0.02, 1 - progressRatio)})` }}
             />

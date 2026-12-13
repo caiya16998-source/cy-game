@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { QualityLevel, UniverseRealm } from '../types/game';
-import {
-  createAzurePlanetBody,
-  createBlackHoleBody,
-  createDistantAlienFleet,
-  createEarthBody,
-} from './celestialBodies';
+import { createBlackHoleBody, createEarthBody } from './celestialBodies';
+import type {
+  createDeepSpaceCelestials as CreateDeepSpaceCelestialsFn,
+  DeepSpaceCelestialEntry,
+  DeepSpaceCelestialsRig,
+} from './deepSpaceCelestials';
 import { createNavigationGuides } from './navigationGuides';
+import { createOriginSpaceCelestials, OriginCelestialEntry } from './originSpaceCelestials';
 import { createRedAnomalyZone } from './redAnomalyZone';
 import { createSpacetimeStorm } from './spacetimeStorm';
 import {
@@ -36,14 +37,22 @@ export interface SpaceEnvironmentRig {
   entryBlackHoleRadius: number;
   exitBlackHoleCenter: THREE.Vector3;
   exitBlackHoleRadius: number;
-  azurePlanetCenter: THREE.Vector3;
-  azurePlanetRadius: number;
   mothershipPosition: THREE.Vector3;
   redAnomalyCenter: THREE.Vector3;
   redAnomalyRadius: number;
-  alienFleetDirection: THREE.Vector3;
+  escortFacingDirection: THREE.Vector3;
   sunDirection: THREE.Vector3;
   majorAsteroidColliders: AsteroidCollider[];
+  getOriginCelestials: () => OriginCelestialEntry[];
+  getDeepSpaceCelestials: () => DeepSpaceCelestialEntry[];
+  setProceduralCelestialVisible: (
+    id: 'earth' | 'sun' | 'ringed_planet' | 'blackhole' | 'lava_planet' | 'wormhole' | 'supernova',
+    visible: boolean,
+  ) => void;
+  ensureDestinationRealmReady: (
+    createDeepSpaceCelestialsFn?: typeof CreateDeepSpaceCelestialsFn,
+  ) => void;
+  isDestinationReady: () => boolean;
   setQuality: (quality: QualityLevel) => void;
   update: (
     dt: number,
@@ -130,13 +139,14 @@ function createCraggyAsteroidGeometry(seed: number, detail = 2): THREE.BufferGeo
  * Builds TWO STRICTLY ISOLATED 3D SPATIAL REALMS separated by the Black Hole Spacetime Wormhole:
  *
  *   - Realm A ('origin' — 进入黑洞前的空间):
- *       Earth + Vast 3D Asteroid Belt (+ Mysterious Red Anomaly Sphere) + Entry Black Hole
+ *       High-Definition Earth + Distant Solar-System Celestials (彗星/岩石卫星/环状行星/气态巨行星/太阳)
+ *       + Vast 3D Asteroid Belt (+ Mysterious Red Anomaly Sphere) + Entry Black Hole
  *
  *   - Wormhole Transit ('transit' — 黑洞时空穿梭与宇宙雷暴通道):
  *       Pure twisting spacetime tunnel, stretched stars, 3-layer branching lightning & energy rays
  *
  *   - Realm B ('destination' — 黑洞传送后的独立空间):
- *       Exit Black Hole + Azure Ocean Planet + Ark Mothership + 19 Sister Ark Sub-Ships (+ Distant Alien Fleet)
+ *       Exit Black Hole + Distant Deep-Space Celestials (星云/恒星/超新星/中子星/虫洞/熔岩星球) + Ark Mothership + 19 Sister Ark Sub-Ships
  */
 export function createSpaceEnvironment(
   maxAnisotropy: number,
@@ -176,38 +186,39 @@ export function createSpaceEnvironment(
   const entryBlackHoleRadius = UNIVERSE_CONFIG.entryBlackHole.eventHorizonRadius;
   const exitBlackHoleCenter = UNIVERSE_CONFIG.exitBlackHole.center.clone();
   const exitBlackHoleRadius = UNIVERSE_CONFIG.exitBlackHole.eventHorizonRadius;
-  const azurePlanetCenter = UNIVERSE_CONFIG.azurePlanet.center.clone();
-  const azurePlanetRadius = UNIVERSE_CONFIG.azurePlanet.radius;
   const mothershipPosition = UNIVERSE_CONFIG.mothership.position.clone();
   const redAnomalyCenter = UNIVERSE_CONFIG.redAnomaly.center.clone();
   const redAnomalyRadius = UNIVERSE_CONFIG.redAnomaly.radius;
   const sunDirection = UNIVERSE_CONFIG.sunDirection.clone();
+  const escortFacingDirection = UNIVERSE_CONFIG.mothership.escortFacingDirection.clone().normalize();
 
   // =========================================================================
-  // REALM A ('origin'): Earth, Entry Black Hole, Red Anomaly Sphere
+  // REALM A ('origin'): HD Earth, 5 Distant Solar-System Celestials,
+  // Entry Black Hole, Red Anomaly Sphere
   // =========================================================================
   const earthRig = createEarthBody(earthCenter, earthRadius, sunDirection, maxAnisotropy);
   const entryBlackHoleRig = createBlackHoleBody(entryBlackHoleCenter, entryBlackHoleRadius);
   const redAnomalyRig = createRedAnomalyZone(redAnomalyCenter, redAnomalyRadius);
-  originRealmGroup.add(earthRig.group, entryBlackHoleRig.group, redAnomalyRig.group);
+  const originCelestialsRig = createOriginSpaceCelestials(
+    UNIVERSE_CONFIG.originDistantCelestials,
+    new THREE.Vector3(0, 0, -2400),
+  );
+  originRealmGroup.add(
+    earthRig.group,
+    entryBlackHoleRig.group,
+    redAnomalyRig.group,
+    originCelestialsRig.group,
+  );
 
   // =========================================================================
-  // REALM B ('destination'): Exit Black Hole, Azure Ocean Planet, Distant Alien Fleet
-  // (Ark Mothership + 19 Sister Ships are also gated by realm === 'destination' in SpaceEngine)
+  // REALM B ('destination'): Lazily initialized on demand or during idle flight
+  // so startup stays ultra-fast while post-portal celestials compile seamlessly.
   // =========================================================================
-  const exitBlackHoleRig = createBlackHoleBody(exitBlackHoleCenter, exitBlackHoleRadius);
-  const azurePlanetRig = createAzurePlanetBody(
-    azurePlanetCenter,
-    azurePlanetRadius,
-    sunDirection,
-    maxAnisotropy,
-  );
-  const alienFleetRig = createDistantAlienFleet(
-    UNIVERSE_CONFIG.distantAlienFleet.direction,
-    UNIVERSE_CONFIG.distantAlienFleet.horizonDistance,
-    maxAnisotropy,
-  );
-  destinationRealmGroup.add(exitBlackHoleRig.group, azurePlanetRig.group, alienFleetRig.group);
+  let destinationBuilt = false;
+  let exitBlackHoleRig: ReturnType<typeof createBlackHoleBody> | null = null;
+  let deepSpaceCelestialsRig: DeepSpaceCelestialsRig | null = null;
+  let currentQuality: QualityLevel = initialQuality;
+  const hiddenProceduralIds = new Set<string>();
 
   // =========================================================================
   // WORMHOLE TRANSIT & REALM-SWITCHED NAVIGATION GUIDES
@@ -382,23 +393,10 @@ export function createSpaceEnvironment(
   const originNearStars = createStarLayer(1100, 4600, 2600, -9200, 1200, 7.2, 3319, 0.76);
   originRealmGroup.add(originFarStars.points, originMidStars.points, originNearStars.points);
 
-  // Realm B starfield (Exit Black Hole -> Azure Planet -> Ark Mothership + 19 Ships)
-  const destFarStars = createStarLayer(3600, 0, 0, 0, 0, 44, 5113, 0.94, {
-    minR: 11500,
-    maxR: 22500,
-    centerZ: -2500,
-  });
-  const destMidStars = createStarLayer(2200, 11000, 6200, -9800, 3200, 15, 6229, 0.88);
-  const destNearStars = createStarLayer(1100, 4600, 2600, -8200, 2000, 7.2, 7417, 0.78);
-  destinationRealmGroup.add(destFarStars.points, destMidStars.points, destNearStars.points);
-
-  const allStarLayers = [
+  const allStarLayers: Array<{ points: THREE.Points; maxCount: number }> = [
     originFarStars,
     originMidStars,
     originNearStars,
-    destFarStars,
-    destMidStars,
-    destNearStars,
   ];
 
   // Local wrapping cosmic micro-dust motes around the player's ship
@@ -475,7 +473,7 @@ export function createSpaceEnvironment(
         map: nebulaTextures[texIdx],
         color: new THREE.Color(tint),
         transparent: true,
-        opacity: 0.065 + nebRand() * 0.095,
+        opacity: 0.042 + nebRand() * 0.062,
         depthWrite: false,
         blending: THREE.NormalBlending,
         side: THREE.DoubleSide,
@@ -497,46 +495,112 @@ export function createSpaceEnvironment(
     });
   }
 
-  // Realm B Nebula (24 serene sapphire-silver clouds framing Azure World & Ark Mothership)
-  for (let i = 0; i < 24; i++) {
-    const isBehindMothership = i < 10;
-    const x = isBehindMothership
-      ? mothershipPosition.x + (nebRand() - 0.5) * 3800
-      : (nebRand() - 0.5) * 7200;
-    const y = isBehindMothership
-      ? mothershipPosition.y + (nebRand() - 0.5) * 2400
-      : (nebRand() - 0.5) * 3400;
-    const z = isBehindMothership
-      ? mothershipPosition.z - 1200 - nebRand() * 2400
-      : 1200 - nebRand() * 8800;
-    const texIdx = (i % 3) as 0 | 1 | 2;
-    const tint = texIdx === 0 ? '#3976c8' : texIdx === 1 ? '#586ca8' : '#84b8e6';
-    const mat = trackMat(
-      new THREE.MeshBasicMaterial({
-        map: nebulaTextures[texIdx],
-        color: new THREE.Color(tint),
-        transparent: true,
-        opacity: isBehindMothership ? 0.13 + nebRand() * 0.10 : 0.065 + nebRand() * 0.09,
-        depthWrite: false,
-        blending: THREE.NormalBlending,
-        side: THREE.DoubleSide,
-      }),
-    );
-    const mesh = new THREE.Mesh(cloudPlaneGeo, mat);
-    mesh.position.set(x, y, z);
-    const sc = isBehindMothership ? 2000 + nebRand() * 2400 : 1200 + nebRand() * 1700;
-    mesh.scale.set(sc, sc * (0.72 + nebRand() * 0.44), 1);
-    const baseRotZ = nebRand() * Math.PI * 2;
-    mesh.rotation.set((nebRand() - 0.5) * 0.6, (nebRand() - 0.5) * 0.8, baseRotZ);
-    mesh.renderOrder = -3;
-    destinationRealmGroup.add(mesh);
-    nebulaSprites.push({
-      mesh,
-      realm: 'destination',
-      baseRotZ,
-      rotSpeed: (nebRand() - 0.5) * 0.01,
+  // Lazily populates Realm B Exit Black Hole, 6 distant deep-space celestials, starfield & subtle mist
+  const ensureDestinationRealmReady = (
+    createDeepSpaceCelestialsFn?: typeof CreateDeepSpaceCelestialsFn,
+  ) => {
+    if (destinationBuilt) {
+      if (!deepSpaceCelestialsRig && createDeepSpaceCelestialsFn) {
+        deepSpaceCelestialsRig = createDeepSpaceCelestialsFn(
+          UNIVERSE_CONFIG.deepSpaceCelestials,
+          mothershipPosition,
+          sunDirection,
+        );
+        destinationRealmGroup.add(deepSpaceCelestialsRig.group);
+        if (hiddenProceduralIds.has('lava_planet')) {
+          deepSpaceCelestialsRig.setCelestialVisible('lava_planet', false);
+        }
+        if (hiddenProceduralIds.has('wormhole')) {
+          deepSpaceCelestialsRig.setCelestialVisible('wormhole', false);
+        }
+        if (hiddenProceduralIds.has('supernova')) {
+          deepSpaceCelestialsRig.setCelestialVisible('supernova', false);
+        }
+      }
+      return;
+    }
+    destinationBuilt = true;
+
+    exitBlackHoleRig = createBlackHoleBody(exitBlackHoleCenter, exitBlackHoleRadius);
+    destinationRealmGroup.add(exitBlackHoleRig.group);
+    if (createDeepSpaceCelestialsFn) {
+      deepSpaceCelestialsRig = createDeepSpaceCelestialsFn(
+        UNIVERSE_CONFIG.deepSpaceCelestials,
+        mothershipPosition,
+        sunDirection,
+      );
+      destinationRealmGroup.add(deepSpaceCelestialsRig.group);
+    }
+
+    const destFarStars = createStarLayer(3600, 0, 0, 0, 0, 44, 5113, 0.94, {
+      minR: 11500,
+      maxR: 22500,
+      centerZ: -2500,
     });
-  }
+    const destMidStars = createStarLayer(2200, 11000, 6200, -9800, 3200, 15, 6229, 0.88);
+    const destNearStars = createStarLayer(1100, 4600, 2600, -8200, 2000, 7.2, 7417, 0.78);
+    destinationRealmGroup.add(destFarStars.points, destMidStars.points, destNearStars.points);
+    allStarLayers.push(destFarStars, destMidStars, destNearStars);
+
+    const destNebRand = mulberry32(8429);
+    for (let i = 0; i < 20; i++) {
+      const isBehindMothership = i < 8;
+      const x = isBehindMothership
+        ? mothershipPosition.x + (destNebRand() - 0.5) * 3800
+        : (destNebRand() - 0.5) * 7200;
+      const y = isBehindMothership
+        ? mothershipPosition.y + (destNebRand() - 0.5) * 2400
+        : (destNebRand() - 0.5) * 3400;
+      const z = isBehindMothership
+        ? mothershipPosition.z - 1200 - destNebRand() * 2400
+        : 1200 - destNebRand() * 8800;
+      const texIdx = (i % 3) as 0 | 1 | 2;
+      const tint = texIdx === 0 ? '#3976c8' : texIdx === 1 ? '#586ca8' : '#84b8e6';
+      const mat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: nebulaTextures[texIdx],
+          color: new THREE.Color(tint),
+          transparent: true,
+          opacity: isBehindMothership ? 0.08 + destNebRand() * 0.06 : 0.045 + destNebRand() * 0.065,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const mesh = new THREE.Mesh(cloudPlaneGeo, mat);
+      mesh.position.set(x, y, z);
+      const sc = isBehindMothership ? 2000 + destNebRand() * 2400 : 1200 + destNebRand() * 1700;
+      mesh.scale.set(sc, sc * (0.72 + destNebRand() * 0.44), 1);
+      const baseRotZ = destNebRand() * Math.PI * 2;
+      mesh.rotation.set((destNebRand() - 0.5) * 0.6, (destNebRand() - 0.5) * 0.8, baseRotZ);
+      mesh.renderOrder = -3;
+      destinationRealmGroup.add(mesh);
+      nebulaSprites.push({
+        mesh,
+        realm: 'destination',
+        baseRotZ,
+        rotSpeed: (destNebRand() - 0.5) * 0.01,
+      });
+    }
+
+    // Apply any GLB replacements that finished loading before Realm B lazily initialized
+    if (hiddenProceduralIds.has('blackhole')) {
+      exitBlackHoleRig.group.visible = false;
+    }
+    if (deepSpaceCelestialsRig) {
+      if (hiddenProceduralIds.has('lava_planet')) {
+        deepSpaceCelestialsRig.setCelestialVisible('lava_planet', false);
+      }
+      if (hiddenProceduralIds.has('wormhole')) {
+        deepSpaceCelestialsRig.setCelestialVisible('wormhole', false);
+      }
+      if (hiddenProceduralIds.has('supernova')) {
+        deepSpaceCelestialsRig.setCelestialVisible('supernova', false);
+      }
+    }
+
+    setQuality(currentQuality);
+  };
 
   // =========================================================================
   // 4. VAST 3D ASTEROID OCEAN (660 Sculpted Boulders — EXCLUSIVELY IN REALM A)
@@ -676,6 +740,7 @@ export function createSpaceEnvironment(
 
   // Quality scaling controller
   const setQuality = (quality: QualityLevel) => {
+    currentQuality = quality;
     const starRatio = quality === 'high' ? 1.0 : quality === 'medium' ? 0.68 : 0.4;
     for (const layer of allStarLayers) {
       layer.points.geometry.setDrawRange(0, Math.floor(layer.maxCount * starRatio));
@@ -703,6 +768,8 @@ export function createSpaceEnvironment(
 
   setQuality(initialQuality);
 
+  let frameCounter = 0;
+
   // Per-frame realm-isolated cosmic motion
   const update = (
     dt: number,
@@ -718,9 +785,13 @@ export function createSpaceEnvironment(
     redAnomalyHoldProgress: number,
     redAnomalyTriggered: boolean,
   ) => {
-    // Strictly isolate Pre-Portal Realm vs Transit Wormhole vs Post-Portal Realm!
+    frameCounter++;
     const isOrigin = realm === 'origin';
     const isDestination = realm === 'destination';
+
+    if (isDestination && !destinationBuilt) {
+      ensureDestinationRealmReady();
+    }
 
     originRealmGroup.visible = isOrigin;
     destinationRealmGroup.visible = isDestination;
@@ -732,45 +803,61 @@ export function createSpaceEnvironment(
     skyDomeMat.uniforms.uTime.value = elapsedTime;
 
     if (isOrigin) {
-      earthRig.update(dt);
-      entryBlackHoleRig.update(dt, elapsedTime, camera);
+      if (earthRig.group.visible) {
+        earthRig.update(dt);
+      }
+      if (entryBlackHoleRig.group.visible) {
+        entryBlackHoleRig.update(dt, elapsedTime, camera);
+      }
       redAnomalyRig.update(elapsedTime, redAnomalyHoldProgress, redAnomalyTriggered);
+      originCelestialsRig.update(dt, elapsedTime, camera);
 
-      // Animate drifting 3D asteroid ocean only inside Realm A
-      for (let b = 0; b < asteroidBatches.length; b++) {
-        const batch = asteroidBatches[b];
-        const count = batch.mesh.count;
-        for (let i = 0; i < count; i++) {
-          const st = batch.states[i];
-          st.rot.x += st.rotVel.x * dt;
-          st.rot.y += st.rotVel.y * dt;
-          st.rot.z += st.rotVel.z * dt;
+      // Distance-gated 3D asteroid updates: skip far-out-of-range matrix uploads & throttle when stationary at Earth
+      const shipZ = shipPosition.z;
+      const stationaryFarFromBelt = shipSpeed < 0.2 && shipZ > -850;
+      if (!stationaryFarFromBelt || frameCounter % 3 === 0) {
+        const effDt = stationaryFarFromBelt ? dt * 3 : dt;
+        for (let b = 0; b < asteroidBatches.length; b++) {
+          const batch = asteroidBatches[b];
+          const count = batch.mesh.count;
+          let batchDirty = false;
+          for (let i = 0; i < count; i++) {
+            const st = batch.states[i];
+            if (Math.abs(st.basePos.z - shipZ) > 3900) continue;
 
-          if (st.driftAmp.x !== 0 || st.driftAmp.y !== 0) {
-            const wave = Math.sin(elapsedTime * st.driftFreq + st.driftPhase);
-            st.pos.set(
-              st.basePos.x + st.driftAmp.x * wave,
-              st.basePos.y +
-                st.driftAmp.y * Math.cos(elapsedTime * st.driftFreq * 0.8 + st.driftPhase),
-              st.basePos.z + st.driftAmp.z * wave * 0.6,
-            );
+            st.rot.x += st.rotVel.x * effDt;
+            st.rot.y += st.rotVel.y * effDt;
+            st.rot.z += st.rotVel.z * effDt;
+
+            if (st.driftAmp.x !== 0 || st.driftAmp.y !== 0) {
+              const wave = Math.sin(elapsedTime * st.driftFreq + st.driftPhase);
+              st.pos.set(
+                st.basePos.x + st.driftAmp.x * wave,
+                st.basePos.y +
+                  st.driftAmp.y * Math.cos(elapsedTime * st.driftFreq * 0.8 + st.driftPhase),
+                st.basePos.z + st.driftAmp.z * wave * 0.6,
+              );
+            }
+
+            dummy.position.copy(st.pos);
+            dummy.rotation.copy(st.rot);
+            dummy.scale.setScalar(st.scale);
+            dummy.updateMatrix();
+            batch.mesh.setMatrixAt(i, dummy.matrix);
+            batchDirty = true;
           }
-
-          dummy.position.copy(st.pos);
-          dummy.rotation.copy(st.rot);
-          dummy.scale.setScalar(st.scale);
-          dummy.updateMatrix();
-          batch.mesh.setMatrixAt(i, dummy.matrix);
+          if (batchDirty) {
+            batch.mesh.instanceMatrix.needsUpdate = true;
+          }
         }
-        batch.mesh.instanceMatrix.needsUpdate = true;
       }
     } else if (isDestination) {
-      exitBlackHoleRig.update(dt, elapsedTime, camera);
-      azurePlanetRig.update(dt);
-      alienFleetRig.update(elapsedTime, shipPosition);
+      if (exitBlackHoleRig && exitBlackHoleRig.group.visible) {
+        exitBlackHoleRig.update(dt, elapsedTime, camera);
+      }
+      deepSpaceCelestialsRig?.update(dt, elapsedTime, camera);
     }
 
-    // Spacetime storm runs at full intensity during 'transit' and subtle rim shimmer near portals
     spacetimeStormRig.update(dt, elapsedTime, shipPosition, shipQuat, shipSpeed, spacetimeIntensity);
     navGuidesRig.update(elapsedTime, realm, shipPosition, camera, activeWaypointPos, routeCompleted);
 
@@ -782,42 +869,84 @@ export function createSpaceEnvironment(
       }
     }
 
-    // Wrap local cosmic micro-dust around the ship
+    // Wrap local cosmic micro-dust around the ship (only upload GPU buffer when a particle wraps)
     const posAttr = dustGeo.attributes.position as THREE.BufferAttribute;
     const arr = posAttr.array as Float32Array;
     const sx = shipPosition.x;
     const sy = shipPosition.y;
     const sz = shipPosition.z;
+    let dustDirty = false;
     for (let i = 0; i < dustCount; i++) {
       const i3 = i * 3;
       const dx = arr[i3] - sx;
       const dy = arr[i3 + 1] - sy;
       const dz = arr[i3 + 2] - sz;
 
-      if (dx > dustHalf) arr[i3] -= dustBoxSize;
-      else if (dx < -dustHalf) arr[i3] += dustBoxSize;
+      if (dx > dustHalf) {
+        arr[i3] -= dustBoxSize;
+        dustDirty = true;
+      } else if (dx < -dustHalf) {
+        arr[i3] += dustBoxSize;
+        dustDirty = true;
+      }
 
-      if (dy > dustHalf) arr[i3 + 1] -= dustBoxSize;
-      else if (dy < -dustHalf) arr[i3 + 1] += dustBoxSize;
+      if (dy > dustHalf) {
+        arr[i3 + 1] -= dustBoxSize;
+        dustDirty = true;
+      } else if (dy < -dustHalf) {
+        arr[i3 + 1] += dustBoxSize;
+        dustDirty = true;
+      }
 
-      if (dz > dustHalf) arr[i3 + 2] -= dustBoxSize;
-      else if (dz < -dustHalf) arr[i3 + 2] += dustBoxSize;
+      if (dz > dustHalf) {
+        arr[i3 + 2] -= dustBoxSize;
+        dustDirty = true;
+      } else if (dz < -dustHalf) {
+        arr[i3 + 2] += dustBoxSize;
+        dustDirty = true;
+      }
     }
-    posAttr.needsUpdate = true;
+    if (dustDirty) {
+      posAttr.needsUpdate = true;
+    }
   };
 
   const dispose = () => {
     earthRig.dispose();
     entryBlackHoleRig.dispose();
-    exitBlackHoleRig.dispose();
-    azurePlanetRig.dispose();
+    originCelestialsRig.dispose();
+    exitBlackHoleRig?.dispose();
+    deepSpaceCelestialsRig?.dispose();
     redAnomalyRig.dispose();
     spacetimeStormRig.dispose();
     navGuidesRig.dispose();
-    alienFleetRig.dispose();
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => m.dispose());
     textures.forEach((t) => t.dispose());
+  };
+
+  const setProceduralCelestialVisible = (
+    id: 'earth' | 'sun' | 'ringed_planet' | 'blackhole' | 'lava_planet' | 'wormhole' | 'supernova',
+    visible: boolean,
+  ) => {
+    if (visible) {
+      hiddenProceduralIds.delete(id);
+    } else {
+      hiddenProceduralIds.add(id);
+    }
+
+    if (id === 'earth') {
+      earthRig.group.visible = visible;
+    } else if (id === 'sun') {
+      originCelestialsRig.setCelestialVisible('sun', visible);
+    } else if (id === 'ringed_planet') {
+      originCelestialsRig.setCelestialVisible('ringed_planet', visible);
+    } else if (id === 'blackhole') {
+      entryBlackHoleRig.group.visible = visible;
+      if (exitBlackHoleRig) exitBlackHoleRig.group.visible = visible;
+    } else if (id === 'lava_planet' || id === 'wormhole' || id === 'supernova') {
+      deepSpaceCelestialsRig?.setCelestialVisible(id, visible);
+    }
   };
 
   return {
@@ -831,14 +960,17 @@ export function createSpaceEnvironment(
     entryBlackHoleRadius,
     exitBlackHoleCenter,
     exitBlackHoleRadius,
-    azurePlanetCenter,
-    azurePlanetRadius,
     mothershipPosition,
     redAnomalyCenter,
     redAnomalyRadius,
-    alienFleetDirection: alienFleetRig.direction,
+    escortFacingDirection,
     sunDirection,
     majorAsteroidColliders,
+    getOriginCelestials: () => originCelestialsRig.entries,
+    getDeepSpaceCelestials: () => deepSpaceCelestialsRig?.entries ?? [],
+    setProceduralCelestialVisible,
+    ensureDestinationRealmReady,
+    isDestinationReady: () => destinationBuilt,
     setQuality,
     update,
     dispose,

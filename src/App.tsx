@@ -1,19 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SpaceAudioManager } from './audio/audioManager';
+import { CombatHud } from './components/CombatHud';
 import { DialogueBox } from './components/DialogueBox';
 import { FlightHud } from './components/FlightHud';
 import { ControlsModal, PauseModal, WebGLFallback } from './components/Overlays';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
+import { EncounterDialogueKey } from './engine/encounterManager';
 import { SpaceEngine } from './engine/spaceEngine';
 import {
   COMMS_PREVIEW_SEQUENCE,
+  ENCOUNTER_COMBAT_2_SEQUENCE,
+  ENCOUNTER_COMBAT_15_SEQUENCE,
+  ENCOUNTER_COMMS_1_SEQUENCE,
+  ENCOUNTER_COMMS_2_SEQUENCE,
+  ENCOUNTER_DOCK_SEQUENCE,
+  ENCOUNTER_ENDING_SEQUENCE,
+  ENCOUNTER_RETREAT_ORDER_SEQUENCE,
+  ENCOUNTER_WORMHOLE_ARMADA_SEQUENCE,
   INTRO_DEPARTURE_SEQUENCE,
   RED_ANOMALY_STORY_SEQUENCE,
   WRONG_DIRECTION_SEQUENCE,
 } from './narrative/dialogueRegistry';
+import { DialogueSequence } from './narrative/types';
 import { useDialogueManager } from './narrative/useDialogueManager';
 import { ControlState, FlightTelemetry, GameMode, QualityLevel, SECTORS } from './types/game';
+
+const ENCOUNTER_DIALOGUE_MAP: Record<EncounterDialogueKey, DialogueSequence> = {
+  encounter_dock_trigger: ENCOUNTER_DOCK_SEQUENCE,
+  encounter_comms_1: ENCOUNTER_COMMS_1_SEQUENCE,
+  encounter_comms_2: ENCOUNTER_COMMS_2_SEQUENCE,
+  encounter_combat_15: ENCOUNTER_COMBAT_15_SEQUENCE,
+  encounter_combat_2: ENCOUNTER_COMBAT_2_SEQUENCE,
+  encounter_ending: ENCOUNTER_ENDING_SEQUENCE,
+  encounter_wormhole_armada: ENCOUNTER_WORMHOLE_ARMADA_SEQUENCE,
+  encounter_retreat_order: ENCOUNTER_RETREAT_ORDER_SEQUENCE,
+};
 
 function detectDefaultQuality(): QualityLevel {
   if (typeof window === 'undefined') return 'high';
@@ -59,6 +81,38 @@ const INITIAL_TELEMETRY: FlightTelemetry = {
     holdProgress: 0,
     triggered: false,
   },
+  encounter: {
+    phase: 'idle',
+    dockInsideBubble: false,
+    dockHolding: false,
+    dockHoldProgress: 0,
+    yellowBubbleActive: false,
+    yellowInsideBubble: false,
+    yellowHolding: false,
+    yellowHoldProgress: 0,
+    yellowBubbleDistance: 0,
+    retreatBubbleActive: false,
+    retreatInsideBubble: false,
+    retreatHolding: false,
+    retreatHoldProgress: 0,
+    retreatBubbleDistance: 0,
+    demoCompleted: false,
+    armadaActive: false,
+    armadaEmergenceProgress: 0,
+    armadaShipCount: 68,
+    autopilotActive: false,
+    combatActive: false,
+    enemyHp: 30,
+    enemyMaxHp: 30,
+    arkAliveCount: 30,
+    friendlyAliveCount: 29,
+    enemyAimed: false,
+    enemyLockable: false,
+    redLaserCooldownRatio: 0,
+    missileCooldownRatio: 0,
+    enemyDistance: 0,
+    lastEnemyWeapon: null,
+  },
   portalFlash: 0,
   fps: 60,
 };
@@ -83,6 +137,7 @@ export default function App() {
       setFlightLocked(false);
       engineRef.current?.setFlightLocked(false);
     }
+    engineRef.current?.notifyEncounterDialogueComplete(sequenceId);
   }, []);
 
   const dialogue = useDialogueManager({
@@ -132,11 +187,12 @@ export default function App() {
       },
       onWrongDirectionChange: (active) => {
         if (active) {
-          // Do not interrupt higher-priority story sequences (intro departure or red anomaly story)
+          // Do not interrupt higher-priority story sequences (intro departure, red anomaly, or Dravok encounter)
           const curId = activeSequenceIdRef.current;
           if (
             curId === INTRO_DEPARTURE_SEQUENCE.id ||
-            curId === RED_ANOMALY_STORY_SEQUENCE.id
+            curId === RED_ANOMALY_STORY_SEQUENCE.id ||
+            (curId && curId.startsWith('encounter_'))
           ) {
             return;
           }
@@ -148,6 +204,39 @@ export default function App() {
       onRedAnomalyStoryTrigger: () => {
         dismissByIdRef.current(WRONG_DIRECTION_SEQUENCE.id);
         playSequenceRef.current(RED_ANOMALY_STORY_SEQUENCE, true);
+      },
+      onEncounterDialogue: (key) => {
+        dismissByIdRef.current(WRONG_DIRECTION_SEQUENCE.id);
+        const seq = ENCOUNTER_DIALOGUE_MAP[key];
+        if (seq) {
+          playSequenceRef.current(seq, true);
+        }
+      },
+      onCombatSfx: (event) => {
+        if (event.type === 'red_laser') {
+          audio.playRedLaser();
+        } else if (event.type === 'missile_launch') {
+          audio.playMissileLaunch();
+        } else if (event.type === 'friendly_laser' || event.type === 'friendly_missile') {
+          audio.playFriendlyBarrage(event.type);
+        } else if (event.type === 'enemy_weapon') {
+          audio.playEnemyWeapon(event.weapon);
+        } else if (event.type === 'explosion') {
+          audio.playExplosion(event.heavy);
+        }
+      },
+      onMusicCue: (cue) => {
+        if (cue === 'preload_armada_theme') {
+          audio.preloadArmadaTheme();
+        } else if (cue === 'fade_out_bgm') {
+          audio.fadeOutAmbientBgm(2.4);
+        } else if (cue === 'play_armada_theme') {
+          audio.playArmadaTheme(1.15);
+        } else if (cue === 'fade_out_armada_theme') {
+          audio.fadeOutArmadaTheme(3.5);
+        } else if (cue === 'restore_ambient_bgm') {
+          audio.stopArmadaThemeAndRestoreAmbient(1.4);
+        }
       },
     });
 
@@ -246,6 +335,19 @@ export default function App() {
     engineRef.current?.setControlPatch(patch);
   }, []);
 
+  const handleFireRedLaser = useCallback(() => {
+    engineRef.current?.firePlayerRedLaser();
+  }, []);
+
+  const handleFireMissile = useCallback(() => {
+    engineRef.current?.firePlayerMissile();
+  }, []);
+
+  const handleStartFreeFlight = useCallback(() => handleSetMode('free'), [handleSetMode]);
+  const handleReturnMenu = useCallback(() => handleSetMode('menu'), [handleSetMode]);
+  const handleOpenControls = useCallback(() => setControlsOpen(true), []);
+  const handleCloseControls = useCallback(() => setControlsOpen(false), []);
+
   // Desktop keyboard flight & shell controls
   useEffect(() => {
     const mapKeyToPatch = (code: string, pressed: boolean): Partial<ControlState> | null => {
@@ -325,6 +427,18 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyJ') {
+        e.preventDefault();
+        engineRef.current?.firePlayerRedLaser();
+        return;
+      }
+
+      if (e.code === 'KeyK' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.firePlayerMissile();
+        return;
+      }
+
       const patch = mapKeyToPatch(e.code, true);
       if (patch) {
         if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
@@ -378,14 +492,14 @@ export default function App() {
         <TitleOverlay
           audioEnabled={audioEnabled}
           quality={quality}
-          onStartFreeFlight={() => handleSetMode('free')}
-          onOpenControls={() => setControlsOpen(true)}
+          onStartFreeFlight={handleStartFreeFlight}
+          onOpenControls={handleOpenControls}
           onToggleAudio={handleToggleAudio}
           onChangeQuality={handleChangeQuality}
         />
       )}
 
-      {!webglError && mode !== 'menu' && (
+      {!webglError && mode !== 'menu' && !telemetry.encounter.demoCompleted && (
         <>
           <FlightHud
             mode={mode}
@@ -402,6 +516,14 @@ export default function App() {
             onChangeQuality={handleChangeQuality}
           />
 
+          <CombatHud
+            mode={mode}
+            encounter={telemetry.encounter}
+            flightLocked={flightLocked}
+            onFireRedLaser={handleFireRedLaser}
+            onFireMissile={handleFireMissile}
+          />
+
           <DialogueBox
             dialogue={dialogue.activeDialogue}
             mode={mode}
@@ -411,7 +533,7 @@ export default function App() {
             onSkip={dialogue.skip}
           />
 
-          {isTouchDevice && !paused && !flightLocked && (
+          {isTouchDevice && !paused && !flightLocked && !telemetry.encounter.autopilotActive && (
             <TouchControls
               mode={mode}
               onControlPatch={handleControlPatch}
@@ -421,7 +543,41 @@ export default function App() {
         </>
       )}
 
-      {!webglError && paused && mode !== 'menu' && !controlsOpen && (
+      {/* Final Story Ending Screen: 感谢试玩 */}
+      {!webglError && mode !== 'menu' && telemetry.encounter.demoCompleted && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04060d]/88 px-6 text-center">
+          <div className="w-full max-w-md border border-slate-200/20 bg-[#070b14]/95 px-8 py-10">
+            <div className="mx-auto w-12 h-px bg-amber-300/60 mb-6" />
+            <p className="font-display-en text-xs tracking-[0.34em] text-slate-400">
+              THE ARK: PROLOGUE
+            </p>
+            <h1 className="mt-4 text-3xl sm:text-4xl font-light tracking-[0.28em] text-slate-50">
+              感谢试玩
+            </h1>
+            <p className="mt-3 text-xs sm:text-sm tracking-[0.18em] text-slate-400">
+              末日方舟：序章 · 完
+            </p>
+            <div className="mt-9 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleReturnMenu}
+                className="w-full sm:w-auto px-6 py-2.5 text-sm tracking-[0.18em] font-medium bg-slate-100 text-[#05080f] hover:bg-white transition-colors cursor-pointer"
+              >
+                返回主菜单
+              </button>
+              <button
+                type="button"
+                onClick={handleStartFreeFlight}
+                className="w-full sm:w-auto px-6 py-2.5 text-sm tracking-[0.18em] border border-slate-200/25 bg-[#0b101d] text-slate-200 hover:text-white hover:border-slate-200/55 transition-colors cursor-pointer"
+              >
+                重新开始
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!webglError && paused && mode !== 'menu' && !controlsOpen && !telemetry.encounter.demoCompleted && (
         <PauseModal
           audioEnabled={audioEnabled}
           quality={quality}
@@ -429,12 +585,12 @@ export default function App() {
           onResetShip={handleResetShip}
           onToggleAudio={handleToggleAudio}
           onChangeQuality={handleChangeQuality}
-          onOpenControls={() => setControlsOpen(true)}
-          onReturnMenu={() => handleSetMode('menu')}
+          onOpenControls={handleOpenControls}
+          onReturnMenu={handleReturnMenu}
         />
       )}
 
-      {controlsOpen && <ControlsModal onClose={() => setControlsOpen(false)} />}
+      {controlsOpen && <ControlsModal onClose={handleCloseControls} />}
     </div>
   );
 }

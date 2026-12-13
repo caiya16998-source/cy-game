@@ -122,7 +122,7 @@ function buildForkedLightningSegments(
  * Stretched Hyperspace Star Trails, and Multi-Directional Energy Ray Field.
  *
  * Activates smoothly upon entering the Black Hole Portal and dissipates cleanly
- * as the player emerges into Azure Planet space, with restrained luminance so
+ * as the player emerges into the post-portal deep cosmos, with restrained luminance so
  * Bloom never washes out the pilot's forward sightline.
  */
 export function createSpacetimeStorm(initialQuality: QualityLevel): SpacetimeStormRig {
@@ -472,7 +472,6 @@ export function createSpacetimeStorm(initialQuality: QualityLevel): SpacetimeSto
   // Reusable scratch vectors (zero GC in loop)
   const _start = new THREE.Vector3();
   const _end = new THREE.Vector3();
-  const _forward = new THREE.Vector3();
   const _alignQuat = new THREE.Quaternion();
   const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -648,7 +647,6 @@ export function createSpacetimeStorm(initialQuality: QualityLevel): SpacetimeSto
     }
     rPosAttr.needsUpdate = true;
     rayMat.opacity = intensity * 0.62;
-    void _forward;
   };
 
   const dispose = () => {

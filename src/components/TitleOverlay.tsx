@@ -17,7 +17,7 @@ const QUALITY_LABELS: Record<QualityLevel, string> = {
   low: '低画质',
 };
 
-export const TitleOverlay: React.FC<TitleOverlayProps> = ({
+export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(({
   audioEnabled,
   quality,
   onStartFreeFlight,
@@ -85,15 +85,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <div className="w-12 h-px bg-slate-300/45 mb-6" />
 
         <h1 className="text-3xl sm:text-5xl font-light tracking-[0.14em] text-slate-50 leading-tight [text-wrap:balance]">
-          末日方舟：深空巡航
+          末日方舟：序章
         </h1>
 
         <p className="mt-3 font-display-en text-sm sm:text-base tracking-[0.34em] text-slate-300/85 font-medium">
-          THE ARK: DEEP SPACE CRUISE
+          THE ARK: PROLOGUE
         </p>
 
         <p className="mt-5 text-sm text-slate-300/75 leading-relaxed max-w-md font-light">
-          驾驶哑光黑灰色的方舟子舰，穿越幽蓝星云、巨环行星与陨石带，在寂静深空的尽头抵近庞大而神秘的方舟母舰。
+          驾驶哑光黑灰色的方舟子舰从蔚蓝地球启航，穿越广袤陨石带与黑洞时空通道，抵达深空彼岸的方舟母舰集结区。
         </p>
 
         <div className="mt-9 flex flex-col sm:flex-row sm:items-center gap-3">
@@ -102,7 +102,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             onClick={onStartFreeFlight}
             className="px-7 py-3 text-sm tracking-[0.2em] font-medium bg-slate-100 text-[#05080f] hover:bg-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-200"
           >
-            控制飞行
+            开始游戏
           </button>
 
           <button
@@ -124,4 +124,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       </div>
     </div>
   );
-};
+});
+
+TitleOverlay.displayName = 'TitleOverlay';

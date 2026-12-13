@@ -234,14 +234,26 @@ export function useDialogueManager({
     [activeSeq, lineIndex],
   );
 
-  return {
-    activeDialogue,
-    playSequence,
-    dismissById,
-    triggerCustomEvent,
-    evaluateTelemetry,
-    advance,
-    skip,
-    resetSession,
-  };
+  return useMemo(
+    () => ({
+      activeDialogue,
+      playSequence,
+      dismissById,
+      triggerCustomEvent,
+      evaluateTelemetry,
+      advance,
+      skip,
+      resetSession,
+    }),
+    [
+      activeDialogue,
+      playSequence,
+      dismissById,
+      triggerCustomEvent,
+      evaluateTelemetry,
+      advance,
+      skip,
+      resetSession,
+    ],
+  );
 }

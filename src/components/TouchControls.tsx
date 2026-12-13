@@ -12,7 +12,7 @@ interface TouchControlsProps {
  * Translucent mobile/tablet virtual flight joystick (left) and thrust/brake/pause buttons (right).
  * Designed to stay completely out of the central 3D sightline in both landscape and portrait layouts.
  */
-export const TouchControls: React.FC<TouchControlsProps> = ({
+export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
   mode,
   onControlPatch,
   onTogglePause,
@@ -137,4 +137,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </div>
     </div>
   );
-};
+});
+
+TouchControls.displayName = 'TouchControls';

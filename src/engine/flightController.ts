@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ControlState,
+  EncounterStatus,
   FlightTelemetry,
   GameMode,
   NavigationStatus,
@@ -20,8 +21,6 @@ export interface FlightControllerConfig {
   entryBlackHoleRadius: number;
   exitBlackHoleCenter: THREE.Vector3;
   exitBlackHoleRadius: number;
-  azurePlanetCenter: THREE.Vector3;
-  azurePlanetRadius: number;
   mothershipPosition: THREE.Vector3;
   mothershipStandoffRadius: number;
   majorAsteroidColliders: AsteroidCollider[];
@@ -39,10 +38,9 @@ export class FlightController {
   private readonly entryBlackHoleRadius: number;
   private readonly exitBlackHoleCenter: THREE.Vector3;
   private readonly exitBlackHoleRadius: number;
-  private readonly azurePlanetCenter: THREE.Vector3;
-  private readonly azurePlanetRadius: number;
   private readonly mothershipPosition: THREE.Vector3;
   private readonly mothershipStandoffRadius: number;
+  private readonly destLegDistance: number;
   private readonly majorAsteroidColliders: AsteroidCollider[];
 
   // Ship kinematics
@@ -61,8 +59,8 @@ export class FlightController {
 
   public speed = 0;
   private targetSpeed = 0;
-  private throttle = 0.14;
-  private boosting = false;
+  public throttle = 0.14;
+  public boosting = false;
   private braking = false;
   private flightLocked = false;
 
@@ -90,10 +88,13 @@ export class FlightController {
     this.entryBlackHoleRadius = config.entryBlackHoleRadius;
     this.exitBlackHoleCenter = config.exitBlackHoleCenter.clone();
     this.exitBlackHoleRadius = config.exitBlackHoleRadius;
-    this.azurePlanetCenter = config.azurePlanetCenter.clone();
-    this.azurePlanetRadius = config.azurePlanetRadius;
     this.mothershipPosition = config.mothershipPosition.clone();
     this.mothershipStandoffRadius = config.mothershipStandoffRadius;
+    this.destLegDistance = Math.max(
+      0,
+      UNIVERSE_CONFIG.destinationEmergePos.distanceTo(this.mothershipPosition) -
+        this.mothershipStandoffRadius,
+    );
     this.majorAsteroidColliders = config.majorAsteroidColliders;
 
     this.reset(true, false);
@@ -190,9 +191,11 @@ export class FlightController {
     shipObject.position.copy(this.shipPos);
     shipObject.quaternion.copy(this.shipQuat);
 
-    // Snap camera smoothly behind ship so crossing portals never causes a camera whip
-    this.camPos.copy(this.shipPos).add(new THREE.Vector3(0, 3.8, 15.2));
-    this.camLookAt.copy(this.shipPos).add(new THREE.Vector3(0, 0.7, -34));
+    // Snap camera smoothly behind ship (zero heap allocation) so crossing portals never whips
+    this._localOffset.set(0, 3.8, 15.2);
+    this._localLook.set(0, 0.7, -34);
+    this.camPos.copy(this.shipPos).add(this._localOffset);
+    this.camLookAt.copy(this.shipPos).add(this._localLook);
     camera.position.copy(this.camPos);
     camera.lookAt(this.camLookAt);
   }
@@ -233,6 +236,7 @@ export class FlightController {
     shipObject: THREE.Object3D,
     camera: THREE.PerspectiveCamera,
     spacetimeIntensity: number,
+    dravokCollisionActive = false,
   ) {
     const safeDt = Math.min(dt, 0.05);
 
@@ -241,10 +245,79 @@ export class FlightController {
     } else if (this.flightLocked) {
       this.updateDockedStandby(safeDt, shipObject, camera);
     } else {
-      this.updateFreeFlight(safeDt, realm, controls, shipObject, camera, spacetimeIntensity);
+      this.updateFreeFlight(
+        safeDt,
+        realm,
+        controls,
+        shipObject,
+        camera,
+        spacetimeIntensity,
+        dravokCollisionActive,
+      );
     }
 
     this.shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat).normalize();
+  }
+
+  /**
+   * Drives Lu Mo's Ark Sub-Ship smoothly under temporary vanguard formation autopilot
+   * and keeps Euler angles synchronized so releasing control into combat has zero camera whip.
+   */
+  public updateAutopilotPose(
+    dt: number,
+    targetPos: THREE.Vector3,
+    targetQuat: THREE.Quaternion,
+    speedValue: number,
+    throttleValue: number,
+    shipObject: THREE.Object3D,
+    camera: THREE.PerspectiveCamera,
+  ) {
+    const safeDt = Math.min(dt, 0.05);
+    this.shipPos.copy(targetPos);
+    this.shipQuat.copy(targetQuat);
+    this.shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat).normalize();
+
+    this._euler.setFromQuaternion(this.shipQuat, 'YXZ');
+    this.pitch = this._euler.x;
+    this.yaw = this._euler.y;
+    this.roll = 0;
+    this.visualBank = 0;
+    this.yawVel = 0;
+    this.pitchVel = 0;
+    this.rollVel = 0;
+
+    this.speed = speedValue;
+    this.targetSpeed = 0;
+    this.throttle = THREE.MathUtils.clamp(throttleValue, 0.12, 1.0);
+    this.boosting = speedValue > 135;
+    this.braking = false;
+
+    shipObject.position.copy(this.shipPos);
+    shipObject.quaternion.copy(this.shipQuat);
+
+    // Cinematic wide formation chase camera showing Lu Mo + surrounding 29 sister ships + Dravok ahead
+    const speedStretch = THREE.MathUtils.clamp((Math.abs(this.speed) - 25) / 180, 0, 1);
+    this._localOffset
+      .set(0, 5.2 + speedStretch * 1.4, 18.8 + speedStretch * 4.2)
+      .applyQuaternion(this.shipQuat);
+    this._desiredCamPos.copy(this.shipPos).add(this._localOffset);
+
+    this._localLook.set(0, 1.2, -55).applyQuaternion(this.shipQuat);
+    this._desiredLookAt.copy(this.shipPos).add(this._localLook);
+
+    const kPos = 1 - Math.exp(-4.6 * safeDt);
+    const kLook = 1 - Math.exp(-5.8 * safeDt);
+    this.camPos.lerp(this._desiredCamPos, kPos);
+    this.camLookAt.lerp(this._desiredLookAt, kLook);
+
+    const targetFov = 54 + speedStretch * 6.5;
+    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 3.2, safeDt);
+    if (Math.abs(camera.fov - this.currentFov) > 0.001) {
+      camera.fov = this.currentFov;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.copy(this.camPos);
+    camera.lookAt(this.camLookAt);
   }
 
   private updateMenuHover(
@@ -287,8 +360,10 @@ export class FlightController {
     this.camLookAt.lerp(this._desiredLookAt, kLook);
 
     this.currentFov = THREE.MathUtils.damp(this.currentFov, 49, 2.0, dt);
-    camera.fov = this.currentFov;
-    camera.updateProjectionMatrix();
+    if (Math.abs(camera.fov - this.currentFov) > 0.001) {
+      camera.fov = this.currentFov;
+      camera.updateProjectionMatrix();
+    }
     camera.position.copy(this.camPos);
     camera.lookAt(this.camLookAt);
   }
@@ -327,8 +402,10 @@ export class FlightController {
     this.camLookAt.lerp(this._desiredLookAt, kLook);
 
     this.currentFov = THREE.MathUtils.damp(this.currentFov, 52, 2.5, dt);
-    camera.fov = this.currentFov;
-    camera.updateProjectionMatrix();
+    if (Math.abs(camera.fov - this.currentFov) > 0.001) {
+      camera.fov = this.currentFov;
+      camera.updateProjectionMatrix();
+    }
     camera.position.copy(this.camPos);
     camera.lookAt(this.camLookAt);
   }
@@ -340,6 +417,7 @@ export class FlightController {
     shipObject: THREE.Object3D,
     camera: THREE.PerspectiveCamera,
     spacetimeIntensity: number,
+    dravokCollisionActive: boolean,
   ) {
     const yawInput =
       (controls.yawLeft ? 1 : 0) -
@@ -376,10 +454,12 @@ export class FlightController {
     this.boosting = controls.boost && !controls.brake;
     this.braking = controls.brake;
 
+    // Allow full forward AND tactical reverse thrust in Realm B ('destination') for space dogfighting
+    const minTargetSpeed = realm === 'destination' ? -52 : 0;
     if (controls.throttleUp) {
       this.targetSpeed = Math.min(185, this.targetSpeed + 86 * dt);
     } else if (controls.throttleDown) {
-      this.targetSpeed = Math.max(0, this.targetSpeed - 82 * dt);
+      this.targetSpeed = Math.max(minTargetSpeed, this.targetSpeed - 82 * dt);
     }
 
     const stormBoostBonus = realm === 'transit' ? 55 : spacetimeIntensity * 30;
@@ -388,16 +468,16 @@ export class FlightController {
         ? 45 // Wormhole spacetime current gently carries ship forward even while braking
         : 0
       : this.boosting
-        ? Math.max(310, this.targetSpeed * 1.72) + stormBoostBonus
+        ? Math.max(310, Math.max(0, this.targetSpeed) * 1.72) + stormBoostBonus
         : this.targetSpeed + (realm === 'transit' ? 35 : 0);
 
-    const accelRate = this.braking ? 4.4 : this.boosting ? 2.8 : 2.1;
+    const accelRate = this.braking ? 4.4 : this.boosting ? 2.8 : 2.3;
     this.speed = THREE.MathUtils.damp(this.speed, effectiveTargetSpeed, accelRate, dt);
-    if (realm !== 'transit' && (this.braking || this.targetSpeed === 0) && this.speed < 0.25) {
+    if (realm !== 'transit' && (this.braking || this.targetSpeed === 0) && Math.abs(this.speed) < 0.25) {
       this.speed = 0;
     }
 
-    this.throttle = THREE.MathUtils.clamp(this.speed / 195, 0.08, 1.0);
+    this.throttle = THREE.MathUtils.clamp(Math.abs(this.speed) / 195, 0.08, 1.0);
 
     this._euler.set(this.pitch, this.yaw, this.roll + this.visualBank, 'YXZ');
     this.shipQuat.setFromEuler(this._euler);
@@ -446,7 +526,7 @@ export class FlightController {
         this.shipPos.z = 140;
       }
     } else {
-      // Realm B ('destination'): Exit Black Hole + Azure Planet + Ark Mothership ONLY
+      // Realm B ('destination'): Exit Black Hole + Ark Mothership (distant celestials sit far beyond bounds)
       this.enforceSphereBounds(
         UNIVERSE_CONFIG.destinationBounds.center,
         UNIVERSE_CONFIG.destinationBounds.radius,
@@ -455,11 +535,10 @@ export class FlightController {
         this.exitBlackHoleCenter,
         this.exitBlackHoleRadius * UNIVERSE_CONFIG.exitBlackHole.standoffMultiplier,
       );
-      this.enforceStandOff(
-        this.azurePlanetCenter,
-        this.azurePlanetRadius + UNIVERSE_CONFIG.azurePlanet.standoffMargin,
-      );
       this.enforceStandOff(this.mothershipPosition, this.mothershipStandoffRadius);
+      if (dravokCollisionActive) {
+        this.enforceStandOff(UNIVERSE_CONFIG.dravokDestroyer.position, 112);
+      }
     }
 
     shipObject.position.copy(this.shipPos);
@@ -501,8 +580,10 @@ export class FlightController {
     const targetFov =
       52 + speedStretch * 8.5 + (this.boosting ? 4.0 : 0) + spacetimeIntensity * 7.2;
     this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 3.6, dt);
-    camera.fov = this.currentFov;
-    camera.updateProjectionMatrix();
+    if (Math.abs(camera.fov - this.currentFov) > 0.001) {
+      camera.fov = this.currentFov;
+      camera.updateProjectionMatrix();
+    }
     camera.position.copy(this.camPos);
     camera.lookAt(this.camLookAt);
   }
@@ -553,13 +634,14 @@ export class FlightController {
     if (distExitHole < 1450 && this.shipPos.z > -320) {
       return SECTORS.blackhole;
     }
-    return SECTORS.azure_planet;
+    return SECTORS.deep_cosmos;
   }
 
   public buildTelemetry(
     fps: number,
     navigation: NavigationStatus,
     redAnomaly: RedAnomalyStatus,
+    encounter: EncounterStatus,
     portalFlash: number,
   ): FlightTelemetry {
     this.shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat).normalize();
@@ -573,11 +655,7 @@ export class FlightController {
     const rollDeg = THREE.MathUtils.radToDeg(this._euler.z);
 
     // Monotonic total remaining voyage distance to Ark Mothership across Realm A -> Transit -> Realm B
-    const destLeg = Math.max(
-      0,
-      UNIVERSE_CONFIG.destinationEmergePos.distanceTo(this.mothershipPosition) -
-        this.mothershipStandoffRadius,
-    );
+    const destLeg = this.destLegDistance;
     let distanceToMothership: number;
     if (navigation.realm === 'destination') {
       distanceToMothership = Math.max(
@@ -606,6 +684,7 @@ export class FlightController {
       distanceToMothership,
       navigation,
       redAnomaly,
+      encounter,
       portalFlash,
       fps: Math.round(fps),
     };

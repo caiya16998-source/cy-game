@@ -137,39 +137,9 @@ export function createArkMothership(
   rotator.add(cubesMesh, axisY, axisX, axisZ);
 
   // =========================================================================
-  // FUTURISTIC ENERGY ACCENTS: Orbital Structural Light-Ring, Recessed Core Conduits & Tip Beacons
+  // FUTURISTIC ENERGY ACCENTS: Recessed Core Conduits & Arm-Tip Beacons
+  // (All exterior ring structures removed per specification)
   // =========================================================================
-  const energyRingGroup = new THREE.Group();
-  const ringFrameGeo = new THREE.TorusGeometry(330, 8.5, 16, 96);
-  const ringFrameMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#2a3345'),
-    roughness: 0.45,
-    metalness: 0.78,
-    envMapIntensity: 0.65,
-  });
-  const ringFrameMesh = new THREE.Mesh(ringFrameGeo, ringFrameMat);
-
-  const ringGlowGeo = new THREE.TorusGeometry(330, 3.2, 12, 96);
-  const ringGlowMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color('#84c8ff'),
-    transparent: true,
-    opacity: 0.72,
-  });
-  const ringGlowMesh = new THREE.Mesh(ringGlowGeo, ringGlowMat);
-
-  // Secondary vertical equatorial light ring for monumental architectural depth
-  const ringGlowInnerGeo = new THREE.TorusGeometry(248, 2.2, 10, 72);
-  const ringGlowInnerMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color('#b8e2ff'),
-    transparent: true,
-    opacity: 0.46,
-  });
-  const ringGlowInnerMesh = new THREE.Mesh(ringGlowInnerGeo, ringGlowInnerMat);
-  ringGlowInnerMesh.rotation.x = Math.PI * 0.5;
-
-  energyRingGroup.add(ringFrameMesh, ringGlowMesh, ringGlowInnerMesh);
-  energyRingGroup.rotation.set(0.42, 0.25, -0.35);
-  rotator.add(energyRingGroup);
 
   // Blue-white recessed energy strips hugging the central junction hub
   const coreLightGeo = new THREE.BoxGeometry(cubeSize * 1.03, 7.5, cubeSize * 1.03);
@@ -209,15 +179,13 @@ export function createArkMothership(
 
   let elapsed = 0;
 
-  // Solemn majestic hover in deep space with gentle ring rotation & slow-blinking tip beacons
+  // Solemn majestic hover in deep space with gentle rotation & slow-blinking tip beacons
   const update = (dt: number) => {
     elapsed += dt;
     group.position.y = position.y + Math.sin(elapsed * 0.22) * 4.5;
     rotator.rotation.y += dt * 0.008;
-    energyRingGroup.rotation.z += dt * 0.032;
 
     const corePulse = 0.62 + 0.22 * Math.sin(elapsed * 1.15);
-    ringGlowMat.opacity = corePulse;
     coreLightMat.opacity = corePulse * 0.95;
 
     for (let i = 0; i < beaconMats.length; i++) {
@@ -231,16 +199,10 @@ export function createArkMothership(
     axisGeoY.dispose();
     axisGeoX.dispose();
     axisGeoZ.dispose();
-    ringFrameGeo.dispose();
-    ringGlowGeo.dispose();
-    ringGlowInnerGeo.dispose();
     coreLightGeo.dispose();
     beaconGeo.dispose();
     monolithMat.dispose();
     seamCoreMat.dispose();
-    ringFrameMat.dispose();
-    ringGlowMat.dispose();
-    ringGlowInnerMat.dispose();
     coreLightMat.dispose();
     beaconMats.forEach((m) => m.dispose());
   };

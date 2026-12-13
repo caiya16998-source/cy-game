@@ -38,7 +38,7 @@ const REALM_LABEL: Record<FlightTelemetry['navigation']['realm'], string> = {
   destination: '黑洞彼岸',
 };
 
-export const FlightHud: React.FC<FlightHudProps> = ({
+export const FlightHud: React.FC<FlightHudProps> = React.memo(({
   mode,
   telemetry,
   flightLocked,
@@ -52,7 +52,14 @@ export const FlightHud: React.FC<FlightHudProps> = ({
   onResetShip,
   onChangeQuality,
 }) => {
-  const modeLabel = flightLocked ? '驻停待命' : '控制飞行';
+  const enc = telemetry.encounter;
+  const modeLabel = flightLocked
+    ? '驻停待命'
+    : enc.autopilotActive
+      ? '编队自动驾驶'
+      : enc.combatActive
+        ? '编队作战'
+        : '控制飞行';
   const headingStr = String(telemetry.headingDeg).padStart(3, '0');
   const pitchSign = telemetry.pitchDeg >= 0 ? '+' : '-';
   const pitchStr = `${pitchSign}${String(Math.abs(telemetry.pitchDeg)).padStart(2, '0')}`;
@@ -178,15 +185,63 @@ export const FlightHud: React.FC<FlightHudProps> = ({
         </div>
       </div>
 
-      {/* Subtle Minimalist Center Hairline Reticle (Unlocked Free Flight only) */}
-      {mode === 'free' && !flightLocked && (
+      {/* Subtle Minimalist Center Hairline Reticle (turns crimson with lock brackets when aimed at Dravok) */}
+      {mode === 'free' && !flightLocked && !enc.autopilotActive && (
         <div className="fixed inset-0 pointer-events-none flex items-center justify-center">
-          <svg width="44" height="44" viewBox="0 0 44 44" fill="none" aria-hidden="true" className="opacity-35">
-            <line x1="12" y1="22" x2="18" y2="22" stroke="#dce8ff" strokeWidth="1" />
-            <line x1="26" y1="22" x2="32" y2="22" stroke="#dce8ff" strokeWidth="1" />
-            <line x1="22" y1="14" x2="22" y2="18" stroke="#dce8ff" strokeWidth="1" />
-            <line x1="22" y1="26" x2="22" y2="30" stroke="#dce8ff" strokeWidth="1" />
-            <circle cx="22" cy="22" r="1.2" fill="#dce8ff" />
+          <svg
+            width="56"
+            height="56"
+            viewBox="0 0 56 56"
+            fill="none"
+            aria-hidden="true"
+            className={enc.combatActive && enc.enemyAimed ? 'opacity-90' : 'opacity-40'}
+          >
+            <line
+              x1="16"
+              y1="28"
+              x2="23"
+              y2="28"
+              stroke={enc.combatActive && enc.enemyAimed ? '#f87171' : '#dce8ff'}
+              strokeWidth={enc.combatActive && enc.enemyAimed ? '1.4' : '1'}
+            />
+            <line
+              x1="33"
+              y1="28"
+              x2="40"
+              y2="28"
+              stroke={enc.combatActive && enc.enemyAimed ? '#f87171' : '#dce8ff'}
+              strokeWidth={enc.combatActive && enc.enemyAimed ? '1.4' : '1'}
+            />
+            <line
+              x1="28"
+              y1="19"
+              x2="28"
+              y2="24"
+              stroke={enc.combatActive && enc.enemyAimed ? '#f87171' : '#dce8ff'}
+              strokeWidth={enc.combatActive && enc.enemyAimed ? '1.4' : '1'}
+            />
+            <line
+              x1="28"
+              y1="32"
+              x2="28"
+              y2="37"
+              stroke={enc.combatActive && enc.enemyAimed ? '#f87171' : '#dce8ff'}
+              strokeWidth={enc.combatActive && enc.enemyAimed ? '1.4' : '1'}
+            />
+            <circle
+              cx="28"
+              cy="28"
+              r={enc.combatActive && enc.enemyAimed ? '1.8' : '1.2'}
+              fill={enc.combatActive && enc.enemyAimed ? '#ef4444' : '#dce8ff'}
+            />
+            {enc.combatActive && enc.enemyAimed && (
+              <>
+                <path d="M12 18 L12 12 L18 12" stroke="#f87171" strokeWidth="1.4" />
+                <path d="M44 18 L44 12 L38 12" stroke="#f87171" strokeWidth="1.4" />
+                <path d="M12 38 L12 44 L18 44" stroke="#f87171" strokeWidth="1.4" />
+                <path d="M44 38 L44 44 L38 44" stroke="#f87171" strokeWidth="1.4" />
+              </>
+            )}
           </svg>
         </div>
       )}
@@ -233,4 +288,6 @@ export const FlightHud: React.FC<FlightHudProps> = ({
       </div>
     </div>
   );
-};
+});
+
+FlightHud.displayName = 'FlightHud';

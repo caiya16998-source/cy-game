@@ -106,6 +106,7 @@ export class MissionManager {
     shipForward: THREE.Vector3,
     shipSpeed: number,
     flightLocked: boolean,
+    suppressWrongWay = false,
   ): MissionStepResult {
     const events: MissionEvents = {
       wrongWayJustTriggered: false,
@@ -154,7 +155,7 @@ export class MissionManager {
             dist <= wp.reachRadius || shipPos.z <= UNIVERSE_CONFIG.transit.exitZ + 120;
           if (reachedExit) {
             this.realm = 'destination';
-            this.currentWaypointIndex += 1; // -> 'azure_planet'
+            this.currentWaypointIndex += 1; // -> 'deep_cosmos'
             this.wrongWayTimer = 0;
             this.recoveryTimer = 0;
             if (this.wrongDirectionWarningActive) {
@@ -284,13 +285,14 @@ export class MissionManager {
     const exploringRedAnomaly = this.realm === 'origin' && distRed <= redCfg.radius + 230;
     const isOffCourseNow =
       !flightLocked &&
+      !suppressWrongWay &&
       !this.routeCompleted &&
       !exploringRedAnomaly &&
       shipSpeed >= wdCfg.minActiveSpeed &&
       (forwardDot < wdCfg.minForwardDot ||
         (lateralDeviation > wdCfg.maxLateralDeviation && forwardDot < 0.62));
 
-    if (flightLocked || this.routeCompleted) {
+    if (flightLocked || suppressWrongWay || this.routeCompleted) {
       this.wrongWayTimer = 0;
       this.recoveryTimer = 0;
       if (this.wrongDirectionWarningActive) {

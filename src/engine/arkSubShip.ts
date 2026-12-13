@@ -1,156 +1,85 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { PBRTextureSet } from './textures';
+import {
+  cloneShipWithUniqueMaterials,
+  loadShipGlbAsset,
+  MODEL_URLS,
+} from './modelLoader';
+import { UNIVERSE_CONFIG } from './universeConfig';
 
 export interface ArkSubShipRig {
   group: THREE.Group;
-  updateEngines: (throttle: number, boosting: boolean, elapsedTime: number) => void;
+  isModelLoaded: () => boolean;
+  updateEngines: (
+    throttle: number,
+    boosting: boolean,
+    elapsedTime: number,
+    redAfterburner?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
 export interface ArkSubShipOptions {
   includePointLight?: boolean;
+  maxAnisotropy?: number;
+}
+
+export type FriendlyShipCombatState =
+  | 'alive'
+  | 'targeted'
+  | 'trapped_lightning'
+  | 'pulled_blackhole'
+  | 'destroyed';
+
+export type FriendlyCombatRole = 'fire_support' | 'dogfighter';
+
+export interface FriendlyShipPose {
+  index: number;
+  role: FriendlyCombatRole;
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  forward: THREE.Vector3;
+  state: FriendlyShipCombatState;
 }
 
 export interface ArkEscortFleetRig {
   group: THREE.Group;
   shipCount: number;
+  dockingSlotPosition: THREE.Vector3;
+  dockingBubbleRadius: number;
+  fleetForward: THREE.Vector3;
+  fleetQuaternion: THREE.Quaternion;
+  isPlayerDockedInBubble: () => boolean;
+  isModelLoaded: () => boolean;
+  setBubbleVisible: (visible: boolean) => void;
+  setFormationAdvance: (advanceDistance: number, marchThrustRatio?: number) => void;
+  setCombatManeuverActive: (active: boolean) => void;
+  getPlayerSlotWorldPosition: (advanceDistance: number, out: THREE.Vector3) => THREE.Vector3;
+  getAliveFriendlyIndices: () => number[];
+  getFriendlyCombatRole: (index: number) => FriendlyCombatRole;
+  getFriendlyWorldPosition: (index: number, out: THREE.Vector3) => THREE.Vector3;
+  getFriendlyPose: (index: number, outPos: THREE.Vector3, outQuat: THREE.Quaternion, outFwd: THREE.Vector3) => boolean;
+  getFriendlyShipState: (index: number) => FriendlyShipCombatState;
+  setFriendlyShipState: (
+    index: number,
+    state: FriendlyShipCombatState,
+    pullTarget?: THREE.Vector3,
+    pullProgress?: number,
+  ) => void;
+  resetFleet: () => void;
   update: (elapsedTime: number, shipPosition?: THREE.Vector3) => void;
   dispose: () => void;
 }
 
-/** Strict fleet specification: 19 waiting sister Ark Sub-Ships (excluding the player's ship) */
-export const ARK_ESCORT_SHIP_COUNT = 19;
-
-interface HexStation {
-  z: number;
-  halfWidthTop: number;
-  halfWidthMid: number;
-  halfWidthBot: number;
-  yTop: number;
-  yMidUpper: number;
-  yMidLower: number;
-  yBot: number;
-}
-
-/**
- * Builds a custom lofted flattened-hexagonal / octagonal faceted armor BufferGeometry
- * with crisp per-face normals so light catches machined armor chamfers.
- */
-function buildLoftedHexHull(stations: HexStation[]): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-
-  const getRing = (s: HexStation): Array<[number, number, number]> => [
-    [-s.halfWidthTop, s.yTop, s.z],
-    [s.halfWidthTop, s.yTop, s.z],
-    [s.halfWidthMid, s.yMidUpper, s.z],
-    [s.halfWidthMid, s.yMidLower, s.z],
-    [s.halfWidthBot, s.yBot, s.z],
-    [-s.halfWidthBot, s.yBot, s.z],
-    [-s.halfWidthMid, s.yMidLower, s.z],
-    [-s.halfWidthMid, s.yMidUpper, s.z],
-  ];
-
-  const pushTri = (
-    a: [number, number, number],
-    b: [number, number, number],
-    c: [number, number, number],
-    uva: [number, number],
-    uvb: [number, number],
-    uvc: [number, number],
-  ) => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uvs.push(uva[0], uva[1], uvb[0], uvb[1], uvc[0], uvc[1]);
-  };
-
-  const rings = stations.map(getRing);
-  const segCount = 8;
-
-  for (let i = 0; i < rings.length - 1; i++) {
-    const r0 = rings[i];
-    const r1 = rings[i + 1];
-    const v0 = (stations[i].z + 10) / 19;
-    const v1 = (stations[i + 1].z + 10) / 19;
-
-    for (let j = 0; j < segCount; j++) {
-      const next = (j + 1) % segCount;
-      const u0 = j / segCount;
-      const u1 = (j + 1) / segCount;
-
-      const p00 = r0[j];
-      const p01 = r0[next];
-      const p10 = r1[j];
-      const p11 = r1[next];
-
-      pushTri(p00, p10, p11, [u0 * 2.2, v0 * 3.8], [u0 * 2.2, v1 * 3.8], [u1 * 2.2, v1 * 3.8]);
-      pushTri(p00, p11, p01, [u0 * 2.2, v0 * 3.8], [u1 * 2.2, v1 * 3.8], [u1 * 2.2, v0 * 3.8]);
-    }
-  }
-
-  // Front bow cap (-Z)
-  const frontRing = rings[rings.length - 1];
-  const fCenter: [number, number, number] = [
-    0,
-    (stations[stations.length - 1].yTop + stations[stations.length - 1].yBot) * 0.5,
-    stations[stations.length - 1].z,
-  ];
-  for (let j = 0; j < segCount; j++) {
-    const next = (j + 1) % segCount;
-    pushTri(fCenter, frontRing[next], frontRing[j], [0.5, 0.5], [1, 0], [0, 0]);
-  }
-
-  // Rear engine bay bulkhead cap (+Z)
-  const backRing = rings[0];
-  const bCenter: [number, number, number] = [
-    0,
-    (stations[0].yTop + stations[0].yBot) * 0.5,
-    stations[0].z,
-  ];
-  for (let j = 0; j < segCount; j++) {
-    const next = (j + 1) % segCount;
-    pushTri(bCenter, backRing[j], backRing[next], [0.5, 0.5], [0, 0], [1, 0]);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function createBeveledPlate(
-  points: Array<[number, number]>,
-  depth: number,
-  bevelSize = 0.055,
-  bevelThickness = 0.055,
-): THREE.ExtrudeGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) {
-    shape.lineTo(points[i][0], points[i][1]);
-  }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    steps: 1,
-    bevelSize,
-    bevelThickness,
-  });
-  geo.center();
-  return geo;
-}
+/** Strict fleet specification: 29 orderly standby sister Ark Sub-Ships (+ 1 reserved slot for Lu Mo = 30 total) */
+export const ARK_ESCORT_SHIP_COUNT = 29;
 
 function createExhaustPlumeMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uIntensity: { value: 0.45 },
-      uCoreColor: { value: new THREE.Color('#c8e4ff') },
-      uOuterColor: { value: new THREE.Color('#1c4e96') },
+      uCoreColor: { value: new THREE.Color('#c8e8ff') },
+      uOuterColor: { value: new THREE.Color('#1d56a8') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -178,7 +107,7 @@ function createExhaustPlumeMaterial(): THREE.ShaderMaterial {
         float fresnel = abs(dot(normalize(vNormal), normalize(vViewPos)));
         float edgeSoft = pow(fresnel, 1.5);
         float ripple = 0.91 + 0.09 * sin(axial * 20.0 - uTime * 26.0);
-        float tailFade = pow(axial, 2.4);
+        float tailFade = pow(axial, 2.35);
         float alpha = tailFade * edgeSoft * uIntensity * ripple * 0.72;
         vec3 col = mix(uOuterColor, uCoreColor, pow(axial, 1.85) * edgeSoft);
         gl_FragColor = vec4(col, alpha);
@@ -192,21 +121,194 @@ function createExhaustPlumeMaterial(): THREE.ShaderMaterial {
 }
 
 /**
- * Builds the hero Ark Sub-ship (方舟子舰) faithfully matching the reference silhouette (`方舟_战舰版.png`):
- * - Heavy elongated matte dark-graphite monolithic hull (~19 units long) with flattened-hexagonal cross-section
- * - Key-silhouette bow: sloped upper prow overhang, deeply recessed mechanical notch, protruding lower ventral chin/key-teeth array
- * - Continuous armored dorsal spine with segmented carapace plates & longitudinal recessed flank conduit trenches
- * - Compact mid-ship stepped bridge conning tower flanked by massive angled shoulder armor buttresses
- * - Swollen octagonal heavy armored aft engine cowling housing 4 clearly separated recessed dark thruster nozzles
- * - Restrained deep blue-white volumetric thruster plumes (zero neon, zero glowing windows)
+ * Builds the player's hero Ark Sub-Ship (07 ARK-01 BASTION 方舟子舰)
+ * directly from `/models/ark_subship.glb`, paired with dynamic volumetric
+ * blue-white thruster plumes aligned to the model's 3 aft thruster nozzles.
  */
-export function createArkSubShip(
-  armorTextures: PBRTextureSet,
-  options: ArkSubShipOptions = {},
-): ArkSubShipRig {
+export function createArkSubShip(options: ArkSubShipOptions = {}): ArkSubShipRig {
   const includePointLight = options.includePointLight ?? true;
+  const maxAnisotropy = options.maxAnisotropy ?? 4;
+
   const group = new THREE.Group();
-  group.name = 'ArkSubShip';
+  group.name = 'ArkSubShip_Hero';
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  let energyMaterials: THREE.MeshStandardMaterial[] = [];
+  let loaded = false;
+  let disposed = false;
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometries.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    materials.push(m);
+    return m;
+  };
+
+  // Minimal dark-silhouette temporary proxy shown only during the brief ms while local GLB parses
+  const proxyGeo = new THREE.BoxGeometry(3.6, 2.2, 16.5);
+  const proxyMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#272e3a'),
+    roughness: 0.65,
+    metalness: 0.65,
+  });
+  const proxyMesh = new THREE.Mesh(proxyGeo, proxyMat);
+  group.add(proxyMesh);
+
+  // 3 Volumetric Thruster Plumes matched to exact ark_subship.glb aft nozzle clusters (z ≈ +9.35)
+  const nozzleCoords: Array<[number, number, number, number]> = [
+    [-1.10, -0.75, 9.32, 1.0], // Port main thruster
+    [0.00, -0.75, 9.36, 0.72], // Center auxiliary thruster
+    [1.10, -0.75, 9.32, 1.0],  // Starboard main thruster
+  ];
+
+  const plumeOuterGeo = trackGeo(new THREE.ConeGeometry(0.42, 4.4, 14, 1, true));
+  plumeOuterGeo.rotateX(-Math.PI / 2);
+  plumeOuterGeo.translate(0, 0, 2.2);
+
+  const plumeInnerGeo = trackGeo(new THREE.ConeGeometry(0.22, 2.8, 12, 1, true));
+  plumeInnerGeo.rotateX(-Math.PI / 2);
+  plumeInnerGeo.translate(0, 0, 1.4);
+
+  const outerPlumeMat = trackMat(createExhaustPlumeMaterial());
+  const innerPlumeMat = trackMat(createExhaustPlumeMaterial());
+  innerPlumeMat.uniforms.uCoreColor.value.set('#eef8ff');
+  innerPlumeMat.uniforms.uOuterColor.value.set('#6cb2ff');
+
+  const plumeGroups: Array<{ grp: THREE.Group; widthMult: number }> = [];
+  for (const [nx, ny, nz, widthMult] of nozzleCoords) {
+    const pg = new THREE.Group();
+    pg.position.set(nx, ny, nz);
+    pg.add(
+      new THREE.Mesh(plumeOuterGeo, outerPlumeMat),
+      new THREE.Mesh(plumeInnerGeo, innerPlumeMat),
+    );
+    group.add(pg);
+    plumeGroups.push({ grp: pg, widthMult });
+  }
+
+  let engineGlowLight: THREE.PointLight | null = null;
+  if (includePointLight) {
+    engineGlowLight = new THREE.PointLight('#4c8ae0', 1.1, 9.5, 2.0);
+    engineGlowLight.position.set(0, -0.65, 10.1);
+    group.add(engineGlowLight);
+  }
+
+  // Load actual /models/ark_subship.glb model
+  loadShipGlbAsset(MODEL_URLS.arkSubship, maxAnisotropy, false)
+    .then((asset) => {
+      if (disposed) return;
+      const cloned = cloneShipWithUniqueMaterials(asset.template);
+      materials.push(...cloned.materials);
+      energyMaterials = cloned.energyMaterials;
+      group.add(cloned.root);
+
+      // Remove & free the brief loading proxy immediately
+      group.remove(proxyMesh);
+      proxyGeo.dispose();
+      proxyMat.dispose();
+      loaded = true;
+    })
+    .catch(() => {
+      // Keep minimal proxy safely in non-browser verification environments
+    });
+
+  const _blueCore = new THREE.Color('#c8e8ff');
+  const _blueOuter = new THREE.Color('#1d56a8');
+  const _blueInnerCore = new THREE.Color('#eef8ff');
+  const _blueInnerOuter = new THREE.Color('#6cb2ff');
+  const _redCore = new THREE.Color('#ffd6c2');
+  const _redOuter = new THREE.Color('#e11d48');
+  const _redInnerCore = new THREE.Color('#fff1eb');
+  const _redInnerOuter = new THREE.Color('#ff3b30');
+  const _blueLight = new THREE.Color('#4c8ae0');
+  const _redLight = new THREE.Color('#ff3b30');
+  let redBlend = 0;
+
+  const updateEngines = (
+    throttle: number,
+    boosting: boolean,
+    elapsedTime: number,
+    redAfterburner = false,
+  ) => {
+    const t = THREE.MathUtils.clamp(throttle, 0, 1);
+    const power = boosting ? Math.min(1.45, t + 0.55) : t;
+
+    const targetRed = redAfterburner && t > 0.16 ? Math.min(1, (t - 0.12) * 2.2) : 0;
+    redBlend += (targetRed - redBlend) * 0.14;
+
+    outerPlumeMat.uniforms.uCoreColor.value.copy(_blueCore).lerp(_redCore, redBlend);
+    outerPlumeMat.uniforms.uOuterColor.value.copy(_blueOuter).lerp(_redOuter, redBlend);
+    innerPlumeMat.uniforms.uCoreColor.value.copy(_blueInnerCore).lerp(_redInnerCore, redBlend);
+    innerPlumeMat.uniforms.uOuterColor.value.copy(_blueInnerOuter).lerp(_redInnerOuter, redBlend);
+
+    outerPlumeMat.uniforms.uTime.value = elapsedTime;
+    innerPlumeMat.uniforms.uTime.value = elapsedTime * 1.15;
+
+    const intensity = THREE.MathUtils.lerp(0.14, redBlend > 0.3 ? 1.05 : 0.82, Math.min(1, power));
+    outerPlumeMat.uniforms.uIntensity.value = intensity;
+    innerPlumeMat.uniforms.uIntensity.value = intensity * 1.12;
+
+    const plumeLenZ = THREE.MathUtils.lerp(
+      0.28,
+      boosting ? 1.85 : redBlend > 0.3 ? 1.48 : 1.05,
+      Math.min(1, power),
+    );
+    const plumeScaleXY = THREE.MathUtils.lerp(0.74, boosting ? 1.14 : 0.98, Math.min(1, power));
+    for (let i = 0; i < plumeGroups.length; i++) {
+      const p = plumeGroups[i];
+      p.grp.scale.set(plumeScaleXY * p.widthMult, plumeScaleXY * p.widthMult, plumeLenZ);
+    }
+
+    // Modulate GLB blue-white energy conduits & engine throats smoothly with thrust
+    const energyGlow = THREE.MathUtils.lerp(0.85, boosting ? 2.15 : 1.48, Math.min(1, power));
+    for (let i = 0; i < energyMaterials.length; i++) {
+      energyMaterials[i].emissiveIntensity = energyGlow;
+    }
+
+    if (engineGlowLight) {
+      engineGlowLight.color.copy(_blueLight).lerp(_redLight, redBlend);
+      engineGlowLight.intensity = THREE.MathUtils.lerp(0.35, boosting ? 2.5 : 1.5, Math.min(1, power));
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    if (!loaded) {
+      proxyGeo.dispose();
+      proxyMat.dispose();
+    }
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+  };
+
+  return {
+    group,
+    isModelLoaded: () => loaded,
+    updateEngines,
+    dispose,
+  };
+}
+
+/**
+ * Builds the Blue Spatial Bubble (蓝色空间气泡) guiding Protagonist Lu Mo
+ * to park inside the reserved front-center vanguard slot of the 30-ship Ark fleet.
+ */
+function createBlueDockingBubble(
+  position: THREE.Vector3,
+  radius: number,
+  fleetQuat: THREE.Quaternion,
+): {
+  group: THREE.Group;
+  update: (elapsedTime: number, dockedMix: number) => void;
+  dispose: () => void;
+} {
+  const group = new THREE.Group();
+  group.name = 'PlayerDockingSlot_BlueSpatialBubble';
+  group.position.copy(position);
+  group.quaternion.copy(fleetQuat);
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -220,571 +322,179 @@ export function createArkSubShip(
     return m;
   };
 
-  // Primary matte dark-graphite armor (matches reference charcoal finish)
-  const primaryArmorMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#343943'),
-      map: armorTextures.map,
-      bumpMap: armorTextures.bumpMap,
-      bumpScale: 0.055,
-      roughnessMap: armorTextures.roughnessMap,
-      roughness: 0.64,
-      metalness: 0.66,
+  // 1. Outer Translucent Electric-Sapphire Spatial Bubble (Fresnel rim + holographic scan bands)
+  const outerGeo = trackGeo(new THREE.SphereGeometry(radius, 48, 36));
+  const outerMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uDocked: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        void main() {
+          vLocalDir = normalize(position);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uDocked;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float ndotv = abs(dot(N, V));
+          float fresnel = pow(1.0 - ndotv, 2.15);
+
+          // Crisp holographic latitude + meridian scan lines gliding smoothly over the spatial bubble
+          float latScan = smoothstep(0.92, 0.995, abs(sin(vLocalDir.y * 16.0 - uTime * 1.15)));
+          float lonScan = smoothstep(0.95, 0.998, abs(sin(atan(vLocalDir.x, vLocalDir.z) * 6.0 + uTime * 0.35)));
+          float flowWave = 0.5 + 0.5 * sin(vLocalDir.z * 9.0 + vLocalDir.y * 5.0 - uTime * 1.6);
+
+          float pulse = mix(0.80 + 0.20 * sin(uTime * 1.85), 1.05 + 0.08 * sin(uTime * 3.1), uDocked);
+
+          vec3 deepBlue = vec3(0.08, 0.38, 0.92);
+          vec3 skyCyan = vec3(0.26, 0.78, 1.0);
+          vec3 iceWhite = vec3(0.76, 0.96, 1.0);
+
+          vec3 col = mix(deepBlue, skyCyan, fresnel * 0.75 + flowWave * 0.25);
+          col = mix(col, iceWhite, clamp(latScan * 0.65 + lonScan * 0.35 + uDocked * 0.28, 0.0, 1.0));
+
+          float bodyAlpha = 0.075 + flowWave * 0.055 + latScan * 0.14 + lonScan * 0.06;
+          float rimAlpha = fresnel * mix(0.46, 0.64, uDocked);
+          float alpha = (bodyAlpha + rimAlpha) * pulse;
+
+          gl_FragColor = vec4(col, clamp(alpha, 0.03, 0.68));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: false,
     }),
   );
+  const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+  outerMesh.renderOrder = 3;
+  group.add(outerMesh);
 
-  // Deep gunmetal recessed mechanical trench & interior superstructure
-  const darkChassisMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#191c23'),
-      map: armorTextures.map,
-      bumpMap: armorTextures.bumpMap,
-      bumpScale: 0.065,
-      roughness: 0.78,
-      metalness: 0.52,
+  // 2. Inner Soft Volumetric Mist Shell (gives tangible 3D spatial bubble depth)
+  const innerGeo = trackGeo(new THREE.SphereGeometry(radius * 0.68, 32, 24));
+  const innerMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uDocked: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        void main() {
+          vLocalDir = normalize(position);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uDocked;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float ndotv = abs(dot(N, V));
+          float fresnel = pow(1.0 - ndotv, 1.75);
+          float breath = 0.78 + 0.22 * sin(uTime * 1.45 + 1.2);
+          vec3 col = mix(vec3(0.10, 0.52, 0.98), vec3(0.58, 0.92, 1.0), fresnel * 0.7 + uDocked * 0.3);
+          float alpha = (0.045 + fresnel * 0.20) * breath * (1.0 + uDocked * 0.35);
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.36));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: false,
     }),
   );
+  const innerMesh = new THREE.Mesh(innerGeo, innerMat);
+  innerMesh.renderOrder = 3;
+  group.add(innerMesh);
 
-  // Satin chamfered steel-grey armor plates (catches crisp silhouette rim light along bevels)
-  const trimArmorMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#4a505e'),
-      map: armorTextures.map,
-      bumpMap: armorTextures.bumpMap,
-      bumpScale: 0.03,
-      roughness: 0.42,
-      metalness: 0.80,
+  // 3. Holographic Equatorial Alignment Ring + Forward Heading Chevron (points along local -Z toward Veyra!)
+  const ringGeo = trackGeo(new THREE.RingGeometry(radius * 0.90, radius * 0.97, 64));
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#64d2ff'),
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: false,
     }),
   );
+  const alignRing = new THREE.Mesh(ringGeo, ringMat);
+  alignRing.renderOrder = 4;
+  group.add(alignRing);
 
-  // Dark smoked obsidian command viewport slit (subtle specular, zero light emission)
-  const viewportGlassMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#090c12'),
-      roughness: 0.14,
-      metalness: 0.28,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
+  // Sleek forward alignment chevron floating at bow edge (-Z) showing fleet heading
+  const chevShape = new THREE.Shape();
+  chevShape.moveTo(0, -radius * 0.34);
+  chevShape.lineTo(radius * 0.26, 0);
+  chevShape.lineTo(radius * 0.14, 0);
+  chevShape.lineTo(0, -radius * 0.18);
+  chevShape.lineTo(-radius * 0.14, 0);
+  chevShape.lineTo(-radius * 0.26, 0);
+  chevShape.closePath();
+  const chevGeo = trackGeo(new THREE.ShapeGeometry(chevShape));
+  chevGeo.rotateX(Math.PI / 2); // Maps shape -Y to local -Z (forward heading!)
+  const chevMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#9be7ff'),
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: false,
     }),
   );
+  const chevron = new THREE.Mesh(chevGeo, chevMat);
+  chevron.position.set(0, -0.4, -radius * 0.52);
+  chevron.renderOrder = 4;
+  group.add(chevron);
 
-  // Dark carbon-ceramic thruster nozzle shroud
-  const nozzleDarkMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#13161c'),
-      roughness: 0.50,
-      metalness: 0.86,
-    }),
-  );
+  const update = (elapsedTime: number, dockedMix: number) => {
+    outerMat.uniforms.uTime.value = elapsedTime;
+    outerMat.uniforms.uDocked.value = dockedMix;
+    innerMat.uniforms.uTime.value = elapsedTime;
+    innerMat.uniforms.uDocked.value = dockedMix;
 
-  // =========================================================================
-  // 1. PRIMARY SCULPTED HEAVY MONOLITH HULL (Flattened Hexagonal Profile)
-  // Oriented: Aft (+Z = +8.0) -> Bow (-Z = -9.4)
-  // =========================================================================
-  const coreHullStations: HexStation[] = [
-    // Recessed aft engine bay interior bulkhead (+7.1)
-    { z: 7.1, halfWidthTop: 1.48, halfWidthMid: 2.15, halfWidthBot: 1.44, yTop: 1.12, yMidUpper: 0.42, yMidLower: -0.46, yBot: -1.06 },
-    // Heavy octagonal aft engine shroud bulge (+5.6)
-    { z: 5.6, halfWidthTop: 1.62, halfWidthMid: 2.38, halfWidthBot: 1.58, yTop: 1.24, yMidUpper: 0.48, yMidLower: -0.52, yBot: -1.16 },
-    // Aft waist taper (+3.6)
-    { z: 3.6, halfWidthTop: 1.28, halfWidthMid: 1.76, halfWidthBot: 1.24, yTop: 1.04, yMidUpper: 0.36, yMidLower: -0.40, yBot: -0.92 },
-    // Mid-ship heavy center core (+0.2)
-    { z: 0.2, halfWidthTop: 1.32, halfWidthMid: 1.84, halfWidthBot: 1.26, yTop: 1.08, yMidUpper: 0.38, yMidLower: -0.44, yBot: -0.96 },
-    // Forward battlecruiser shaft (-4.2)
-    { z: -4.2, halfWidthTop: 1.24, halfWidthMid: 1.72, halfWidthBot: 1.18, yTop: 1.02, yMidUpper: 0.36, yMidLower: -0.38, yBot: -0.84 },
-    // Forward key-prow upper chisel overhang (-8.2)
-    { z: -8.2, halfWidthTop: 1.12, halfWidthMid: 1.58, halfWidthBot: 0.96, yTop: 0.96, yMidUpper: 0.34, yMidLower: -0.22, yBot: -0.46 },
-    // Chiseled angled prow tip (-9.3)
-    { z: -9.3, halfWidthTop: 0.72, halfWidthMid: 1.08, halfWidthBot: 0.62, yTop: 0.66, yMidUpper: 0.28, yMidLower: -0.04, yBot: -0.22 },
-  ];
+    outerMesh.rotation.y = elapsedTime * 0.12;
+    innerMesh.rotation.y = -elapsedTime * 0.16;
+    alignRing.rotation.y = elapsedTime * 0.25;
 
-  const mainHull = new THREE.Mesh(trackGeo(buildLoftedHexHull(coreHullStations)), darkChassisMat);
-  group.add(mainHull);
-
-  // =========================================================================
-  // 2. UPPER ARMORED CARAPACE & LONGITUDINAL DORSAL SPINE (中央纵向脊梁)
-  // =========================================================================
-  const dorsalCarapaceStations: HexStation[] = [
-    { z: 6.4, halfWidthTop: 1.05, halfWidthMid: 1.66, halfWidthBot: 1.74, yTop: 1.36, yMidUpper: 1.02, yMidLower: 0.56, yBot: 0.42 },
-    { z: 3.4, halfWidthTop: 0.96, halfWidthMid: 1.52, halfWidthBot: 1.58, yTop: 1.26, yMidUpper: 0.96, yMidLower: 0.48, yBot: 0.34 },
-    { z: -0.4, halfWidthTop: 1.04, halfWidthMid: 1.62, halfWidthBot: 1.68, yTop: 1.30, yMidUpper: 0.98, yMidLower: 0.52, yBot: 0.38 },
-    { z: -7.8, halfWidthTop: 0.98, halfWidthMid: 1.48, halfWidthBot: 1.54, yTop: 1.18, yMidUpper: 0.88, yMidLower: 0.44, yBot: 0.30 },
-    { z: -9.15, halfWidthTop: 0.64, halfWidthMid: 0.98, halfWidthBot: 1.02, yTop: 0.78, yMidUpper: 0.56, yMidLower: 0.26, yBot: 0.18 },
-  ];
-  group.add(new THREE.Mesh(trackGeo(buildLoftedHexHull(dorsalCarapaceStations)), primaryArmorMat));
-
-  // Raised central spine ridge running full length
-  const spineRidgeStations: HexStation[] = [
-    { z: 6.1, halfWidthTop: 0.38, halfWidthMid: 0.64, halfWidthBot: 0.72, yTop: 1.54, yMidUpper: 1.40, yMidLower: 1.28, yBot: 1.20 },
-    { z: -0.2, halfWidthTop: 0.36, halfWidthMid: 0.62, halfWidthBot: 0.70, yTop: 1.48, yMidUpper: 1.35, yMidLower: 1.22, yBot: 1.14 },
-    { z: -8.2, halfWidthTop: 0.32, halfWidthMid: 0.54, halfWidthBot: 0.60, yTop: 1.34, yMidUpper: 1.22, yMidLower: 1.12, yBot: 1.04 },
-  ];
-  group.add(new THREE.Mesh(trackGeo(buildLoftedHexHull(spineRidgeStations)), trimArmorMat));
-
-  // Segmented dorsal armor seams / rib plates along spine
-  const ribGeo = trackGeo(new THREE.BoxGeometry(1.42, 0.16, 0.28));
-  for (const rz of [-7.2, -5.8, -4.4, -3.0, -1.7, 1.5, 2.9, 4.3, 5.4]) {
-    const rib = new THREE.Mesh(ribGeo, darkChassisMat);
-    rib.position.set(0, 1.36 + (rz > 0 ? 0.06 : 0), rz);
-    group.add(rib);
-  }
-
-  // =========================================================================
-  // 3. MID-SHIP STEPPED BRIDGE & MASSIVE ANGLED FLANK BUTTRESSES (阶梯式舰桥)
-  // Matches the exact central stepped conning tower + sloping flank armor clamps
-  // =========================================================================
-  const bridgeGroup = new THREE.Group();
-
-  // Tier 1: Heavy armored foundation deck at mid-ship (Z = -0.3)
-  const bTier1Geo = trackGeo(
-    createBeveledPlate(
-      [
-        [-1.12, -1.65],
-        [1.12, -1.65],
-        [0.98, 1.55],
-        [-0.98, 1.55],
-      ],
-      0.42,
-      0.06,
-      0.06,
-    ),
-  );
-  bTier1Geo.rotateX(Math.PI / 2);
-  const bTier1 = new THREE.Mesh(bTier1Geo, primaryArmorMat);
-  bTier1.position.set(0, 1.52, -0.35);
-  bridgeGroup.add(bTier1);
-
-  // Tier 2: Stepped upper superstructure block
-  const bTier2Geo = trackGeo(
-    createBeveledPlate(
-      [
-        [-0.78, -1.10],
-        [0.78, -1.10],
-        [0.66, 1.04],
-        [-0.66, 1.04],
-      ],
-      0.38,
-      0.055,
-      0.05,
-    ),
-  );
-  bTier2Geo.rotateX(Math.PI / 2);
-  const bTier2 = new THREE.Mesh(bTier2Geo, trimArmorMat);
-  bTier2.position.set(0, 1.88, -0.22);
-  bridgeGroup.add(bTier2);
-
-  // Tier 3: Armored command cupola crown
-  const bTier3Geo = trackGeo(
-    createBeveledPlate(
-      [
-        [-0.50, -0.66],
-        [0.50, -0.66],
-        [0.42, 0.62],
-        [-0.42, 0.62],
-      ],
-      0.30,
-      0.045,
-      0.04,
-    ),
-  );
-  bTier3Geo.rotateX(Math.PI / 2);
-  const bTier3 = new THREE.Mesh(bTier3Geo, primaryArmorMat);
-  bTier3.position.set(0, 2.18, -0.10);
-  bridgeGroup.add(bTier3);
-
-  // Narrow dark recessed command viewport slit (zero bright glow)
-  const slit = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.12, 0.22)), viewportGlassMat);
-  slit.position.set(0, 2.16, -0.76);
-  bridgeGroup.add(slit);
-
-  // Subtle metallic dorsal sensor needles (matching the tiny sharp antennae in reference)
-  const mastGeo = trackGeo(new THREE.CylinderGeometry(0.015, 0.032, 0.72, 6));
-  const mainMast = new THREE.Mesh(mastGeo, trimArmorMat);
-  mainMast.position.set(0, 2.62, -0.05);
-  const bowMastL = new THREE.Mesh(mastGeo, trimArmorMat);
-  bowMastL.scale.set(0.8, 0.65, 0.8);
-  bowMastL.position.set(-0.42, 1.48, -8.05);
-  const bowMastR = new THREE.Mesh(mastGeo, trimArmorMat);
-  bowMastR.scale.set(0.8, 0.52, 0.8);
-  bowMastR.position.set(0.42, 1.42, -7.65);
-  const aftMast = new THREE.Mesh(mastGeo, trimArmorMat);
-  aftMast.scale.set(0.85, 0.68, 0.85);
-  aftMast.position.set(0, 1.72, 6.25);
-  bridgeGroup.add(mainMast, bowMastL, bowMastR, aftMast);
-
-  group.add(bridgeGroup);
-
-  // =========================================================================
-  // 4. HEAVY SIDE ARMOR BELTS, FLANK BUTTRESSES & RECESSED CONDUIT TRENCHES
-  // =========================================================================
-  const buildSideArmor = (side: -1 | 1) => {
-    const sGroup = new THREE.Group();
-
-    // Massive angled mid-ship shoulder buttress clamping down over the hull waist (iconic feature in reference!)
-    const buttressGeo = trackGeo(
-      createBeveledPlate(
-        [
-          [-1.35, -0.92],
-          [1.65, -0.92],
-          [1.22, 1.12],
-          [-0.65, 1.18],
-        ],
-        0.58,
-        0.07,
-        0.06,
-      ),
-    );
-    buttressGeo.rotateY(Math.PI / 2);
-    const buttress = new THREE.Mesh(buttressGeo, primaryArmorMat);
-    buttress.position.set(side * 1.98, 0.14, -0.35);
-    buttress.rotation.z = side * -0.14;
-    sGroup.add(buttress);
-
-    // Secondary beveled cheek plate layered onto the mid-ship buttress
-    const cheekGeo = trackGeo(
-      createBeveledPlate(
-        [
-          [-0.95, -0.58],
-          [0.95, -0.45],
-          [0.72, 0.56],
-          [-0.82, 0.62],
-        ],
-        0.26,
-        0.04,
-        0.04,
-      ),
-    );
-    cheekGeo.rotateY(Math.PI / 2);
-    const cheek = new THREE.Mesh(cheekGeo, trimArmorMat);
-    cheek.position.set(side * 2.26, -0.14, -1.05);
-    sGroup.add(cheek);
-
-    // Heavy lower armored flank belt running from mid-ship forward to bow
-    const fwdLowerBeltGeo = trackGeo(
-      createBeveledPlate(
-        [
-          [-3.25, -0.48],
-          [3.25, -0.42],
-          [2.95, 0.34],
-          [-3.10, 0.38],
-        ],
-        0.44,
-        0.06,
-        0.06,
-      ),
-    );
-    fwdLowerBeltGeo.rotateY(Math.PI / 2);
-    const fwdLowerBelt = new THREE.Mesh(fwdLowerBeltGeo, primaryArmorMat);
-    fwdLowerBelt.position.set(side * 1.68, -0.62, -4.45);
-    sGroup.add(fwdLowerBelt);
-
-    // Heavy lower armored flank belt running from mid-ship aft toward engine cowling
-    const aftLowerBeltGeo = trackGeo(
-      createBeveledPlate(
-        [
-          [-2.35, -0.48],
-          [2.55, -0.52],
-          [2.35, 0.36],
-          [-2.15, 0.32],
-        ],
-        0.46,
-        0.06,
-        0.06,
-      ),
-    );
-    aftLowerBeltGeo.rotateY(Math.PI / 2);
-    const aftLowerBelt = new THREE.Mesh(aftLowerBeltGeo, primaryArmorMat);
-    aftLowerBelt.position.set(side * 1.72, -0.62, 3.15);
-    sGroup.add(aftLowerBelt);
-
-    // Recessed mechanical conduit pipes & horizontal radiator louvers inside the mid-flank trench
-    const pipeGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 12.6, 8));
-    pipeGeo.rotateX(Math.PI / 2);
-    const pipeUpper = new THREE.Mesh(pipeGeo, trimArmorMat);
-    pipeUpper.position.set(side * 1.74, 0.08, -0.6);
-    const pipeLower = new THREE.Mesh(pipeGeo, darkChassisMat);
-    pipeLower.position.set(side * 1.76, -0.18, -0.6);
-    sGroup.add(pipeUpper, pipeLower);
-
-    // Forward-flank heavy rectangular armor module box (matches reference forward side detail)
-    const fwdPodGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.44, 2.35));
-    const fwdPod = new THREE.Mesh(fwdPodGeo, trimArmorMat);
-    fwdPod.position.set(side * 1.78, 0.14, -5.65);
-    sGroup.add(fwdPod);
-
-    // Aft-flank stepped armor nacelle shoulder leading into the octagonal engine cowling
-    const aftShoulderGeo = trackGeo(
-      createBeveledPlate(
-        [
-          [-1.85, -0.65],
-          [1.65, -0.58],
-          [1.45, 0.72],
-          [-1.55, 0.68],
-        ],
-        0.54,
-        0.06,
-        0.06,
-      ),
-    );
-    aftShoulderGeo.rotateY(Math.PI / 2);
-    const aftShoulder = new THREE.Mesh(aftShoulderGeo, primaryArmorMat);
-    aftShoulder.position.set(side * 2.24, 0.04, 5.45);
-    sGroup.add(aftShoulder);
-
-    // Angled dorsal shoulder glacis armor above aft nacelle
-    const aftGlacisGeo = trackGeo(new THREE.BoxGeometry(0.92, 0.22, 2.65));
-    const aftGlacis = new THREE.Mesh(aftGlacisGeo, trimArmorMat);
-    aftGlacis.position.set(side * 1.72, 1.02, 5.45);
-    aftGlacis.rotation.z = side * -0.46;
-    sGroup.add(aftGlacis);
-
-    return sGroup;
-  };
-
-  group.add(buildSideArmor(-1));
-  group.add(buildSideArmor(1));
-
-  // =========================================================================
-  // 5. BOW KEY-TEETH MECHANICAL ARMOR & PROTRUDING VENTRAL CHIN (舰首钥匙齿列)
-  // =========================================================================
-  const bowGroup = new THREE.Group();
-
-  // Prominent protruding ventral armored chin block beneath the notched bow (iconic silhouette in reference!)
-  const chinGeo = trackGeo(
-    createBeveledPlate(
-      [
-        [-1.08, -1.65],
-        [1.08, -1.65],
-        [0.92, 1.45],
-        [-0.92, 1.45],
-      ],
-      0.66,
-      0.06,
-      0.06,
-    ),
-  );
-  chinGeo.rotateX(Math.PI / 2);
-  const chinBlock = new THREE.Mesh(chinGeo, primaryArmorMat);
-  chinBlock.position.set(0, -1.14, -7.25);
-  bowGroup.add(chinBlock);
-
-  // Stepped forward mechanical key-teeth notches along both sides of the bow blade
-  const toothSpecs = [
-    { z: -5.45, len: 0.78, ext: 0.42, y: -0.02, thick: 0.56 },
-    { z: -6.58, len: 0.58, ext: 0.56, y: -0.06, thick: 0.50 },
-    { z: -7.65, len: 0.84, ext: 0.48, y: -0.02, thick: 0.52 },
-    { z: -8.62, len: 0.56, ext: 0.36, y: 0.16, thick: 0.38 },
-  ];
-
-  for (const side of [-1, 1] as const) {
-    for (const spec of toothSpecs) {
-      const toothGeo = trackGeo(
-        createBeveledPlate(
-          [
-            [-spec.ext * 0.5, -spec.len * 0.5],
-            [spec.ext * 0.5, -spec.len * 0.34],
-            [spec.ext * 0.5, spec.len * 0.34],
-            [-spec.ext * 0.5, spec.len * 0.5],
-          ],
-          spec.thick,
-          0.04,
-          0.04,
-        ),
-      );
-      toothGeo.rotateX(Math.PI / 2);
-      const tooth = new THREE.Mesh(toothGeo, trimArmorMat);
-      tooth.position.set(side * (1.58 + spec.ext * 0.34), spec.y, spec.z);
-      if (side === -1) tooth.scale.x = -1;
-      bowGroup.add(tooth);
-    }
-  }
-
-  // Ventral keel stepped armor blocks + tiny delicate downward sensor fins (like the reference underbelly)
-  const keelMid = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.56, 0.46, 5.4)), darkChassisMat);
-  keelMid.position.set(0, -1.04, -1.2);
-  const keelAft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.78, 0.54, 3.6)), primaryArmorMat);
-  keelAft.position.set(0, -1.16, 4.95);
-  bowGroup.add(keelMid, keelAft);
-
-  const ventralAntennaGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.028, 0.82, 5));
-  for (const [ax, az] of [
-    [-0.45, -2.8],
-    [0.45, -2.8],
-    [0, 1.9],
-    [-0.35, 3.6],
-  ]) {
-    const ant = new THREE.Mesh(ventralAntennaGeo, trimArmorMat);
-    ant.position.set(ax, -1.48, az);
-    ant.rotation.x = 0.24;
-    bowGroup.add(ant);
-  }
-
-  group.add(bowGroup);
-
-  // =========================================================================
-  // 6. RECESSED OCTAGONAL AFT ENGINE BAY & 4 DISTINCT DARK THRUSTER NOZZLES
-  // (内嵌式发动机舱 + 四组清晰可辨深色喷口 + 克制深蓝白推进尾流)
-  // =========================================================================
-  const engineBayGroup = new THREE.Group();
-
-  // Overhanging upper & lower aft armored cowling shrouds (+6.7 to +8.05)
-  const aftTopShroudGeo = trackGeo(
-    createBeveledPlate(
-      [
-        [-1.88, -0.78],
-        [1.88, -0.78],
-        [1.56, 0.78],
-        [-1.56, 0.78],
-      ],
-      0.28,
-      0.05,
-      0.05,
-    ),
-  );
-  aftTopShroudGeo.rotateX(Math.PI / 2);
-  const aftTopShroud = new THREE.Mesh(aftTopShroudGeo, primaryArmorMat);
-  aftTopShroud.position.set(0, 1.24, 7.25);
-  engineBayGroup.add(aftTopShroud);
-
-  const aftBotShroud = new THREE.Mesh(aftTopShroudGeo, primaryArmorMat);
-  aftBotShroud.position.set(0, -1.20, 7.22);
-  engineBayGroup.add(aftBotShroud);
-
-  // Heavy port/starboard octagonal cowling cheeks framing the recessed bay
-  const aftCheekGeo = trackGeo(new THREE.BoxGeometry(0.38, 2.18, 1.52));
-  const aftCheekL = new THREE.Mesh(aftCheekGeo, trimArmorMat);
-  aftCheekL.position.set(-2.12, 0.02, 7.18);
-  const aftCheekR = new THREE.Mesh(aftCheekGeo, trimArmorMat);
-  aftCheekR.position.set(2.12, 0.02, 7.18);
-  engineBayGroup.add(aftCheekL, aftCheekR);
-
-  // Structural cruciform divider inside the recessed engine bay so all 4 thruster pods separate cleanly
-  const divV = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 2.24, 1.12)), darkChassisMat);
-  divV.position.set(0, 0.02, 7.12);
-  const divH = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.08, 0.24, 1.12)), darkChassisMat);
-  divH.position.set(0, 0.02, 7.12);
-  engineBayGroup.add(divV, divH);
-
-  // 4 clearly separated recessed dark thruster nozzle assemblies (2x2 array)
-  const nozzleCoords: Array<[number, number, number]> = [
-    [-1.02, 0.54, 7.18], // Upper-Left
-    [1.02, 0.54, 7.18],  // Upper-Right
-    [-1.02, -0.50, 7.18], // Lower-Left
-    [1.02, -0.50, 7.18],  // Lower-Right
-  ];
-
-  const outerBellGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.50, 0.92, 8, 1, true));
-  outerBellGeo.rotateX(Math.PI / 2);
-  const innerRingGeo = trackGeo(new THREE.TorusGeometry(0.39, 0.06, 8, 8));
-  const throatDiscGeo = trackGeo(new THREE.CircleGeometry(0.32, 12));
-  const innerHotCoreGeo = trackGeo(new THREE.CircleGeometry(0.17, 12));
-  const petalGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.055, 0.48));
-
-  const plumeOuterGeo = trackGeo(new THREE.ConeGeometry(0.38, 4.0, 14, 1, true));
-  plumeOuterGeo.rotateX(-Math.PI / 2);
-  plumeOuterGeo.translate(0, 0, 2.0);
-
-  const plumeInnerGeo = trackGeo(new THREE.ConeGeometry(0.21, 2.5, 12, 1, true));
-  plumeInnerGeo.rotateX(-Math.PI / 2);
-  plumeInnerGeo.translate(0, 0, 1.25);
-
-  const throatMat = trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color('#4a7ec7') }));
-  const coreMat = trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color('#c8e4ff') }));
-
-  const outerPlumeMat = trackMat(createExhaustPlumeMaterial());
-  const innerPlumeMat = trackMat(createExhaustPlumeMaterial());
-  innerPlumeMat.uniforms.uCoreColor.value.set('#eef7ff');
-  innerPlumeMat.uniforms.uOuterColor.value.set('#6ca8f0');
-
-  const plumeGroups: THREE.Group[] = [];
-
-  for (const [nx, ny, nz] of nozzleCoords) {
-    const pod = new THREE.Group();
-    pod.position.set(nx, ny, nz);
-
-    const bell = new THREE.Mesh(outerBellGeo, nozzleDarkMat);
-    pod.add(bell);
-
-    const rim = new THREE.Mesh(innerRingGeo, trimArmorMat);
-    rim.position.z = 0.42;
-    pod.add(rim);
-
-    // 6 dark vectoring petals around each dark thruster rim
-    for (let p = 0; p < 6; p++) {
-      const ang = (p / 6) * Math.PI * 2;
-      const petal = new THREE.Mesh(petalGeo, nozzleDarkMat);
-      petal.position.set(Math.cos(ang) * 0.44, Math.sin(ang) * 0.44, 0.28);
-      petal.rotation.z = ang + Math.PI / 2;
-      pod.add(petal);
-    }
-
-    // Deeply recessed internal throat glow disc
-    const throat = new THREE.Mesh(throatDiscGeo, throatMat);
-    throat.position.z = 0.08;
-    pod.add(throat);
-
-    const core = new THREE.Mesh(innerHotCoreGeo, coreMat);
-    core.position.z = 0.11;
-    pod.add(core);
-
-    // Restrained deep blue-white volumetric exhaust plume
-    const plumeGroup = new THREE.Group();
-    plumeGroup.position.z = 0.34;
-    plumeGroup.add(
-      new THREE.Mesh(plumeOuterGeo, outerPlumeMat),
-      new THREE.Mesh(plumeInnerGeo, innerPlumeMat),
-    );
-    pod.add(plumeGroup);
-    plumeGroups.push(plumeGroup);
-
-    engineBayGroup.add(pod);
-  }
-
-  // Subtle short-range cold blue bounce light inside the recessed engine bay (hero ship only for GPU efficiency)
-  let engineGlowLight: THREE.PointLight | null = null;
-  if (includePointLight) {
-    engineGlowLight = new THREE.PointLight('#4c82cc', 1.1, 8.0, 2.0);
-    engineGlowLight.position.set(0, 0, 8.0);
-    engineBayGroup.add(engineGlowLight);
-  }
-
-  group.add(engineBayGroup);
-
-  const _throatIdle = new THREE.Color('#1d3557');
-  const _throatActive = new THREE.Color('#66a0e6');
-  const _throatBoost = new THREE.Color('#a4d2ff');
-  const _coreIdle = new THREE.Color('#3b6296');
-  const _coreActive = new THREE.Color('#d2ebff');
-  const _coreBoost = new THREE.Color('#f4faff');
-
-  const updateEngines = (throttle: number, boosting: boolean, elapsedTime: number) => {
-    const t = THREE.MathUtils.clamp(throttle, 0, 1);
-    const power = boosting ? Math.min(1.45, t + 0.55) : t;
-
-    outerPlumeMat.uniforms.uTime.value = elapsedTime;
-    innerPlumeMat.uniforms.uTime.value = elapsedTime * 1.15;
-
-    const intensity = THREE.MathUtils.lerp(0.14, 0.80, Math.min(1, power));
-    outerPlumeMat.uniforms.uIntensity.value = intensity;
-    innerPlumeMat.uniforms.uIntensity.value = intensity * 1.05;
-
-    const plumeLenZ = THREE.MathUtils.lerp(0.26, boosting ? 1.50 : 1.05, Math.min(1, power));
-    const plumeScaleXY = THREE.MathUtils.lerp(0.76, boosting ? 1.06 : 0.96, Math.min(1, power));
-    for (let i = 0; i < plumeGroups.length; i++) {
-      plumeGroups[i].scale.set(plumeScaleXY, plumeScaleXY, plumeLenZ);
-    }
-
-    if (boosting) {
-      throatMat.color.copy(_throatBoost);
-      coreMat.color.copy(_coreBoost);
-    } else {
-      throatMat.color.copy(_throatIdle).lerp(_throatActive, t);
-      coreMat.color.copy(_coreIdle).lerp(_coreActive, t);
-    }
-
-    if (engineGlowLight) {
-      engineGlowLight.intensity = THREE.MathUtils.lerp(0.35, boosting ? 2.2 : 1.35, Math.min(1, power));
-    }
+    const ringPulse = 0.78 + 0.22 * Math.sin(elapsedTime * 2.3);
+    ringMat.opacity = THREE.MathUtils.lerp(0.38, 0.72, dockedMix) * ringPulse;
+    chevMat.opacity = THREE.MathUtils.lerp(0.52, 0.85, dockedMix) * ringPulse;
+    chevron.position.z = -radius * 0.52 - Math.sin(elapsedTime * 2.4) * 1.4;
   };
 
   const dispose = () => {
@@ -792,164 +502,899 @@ export function createArkSubShip(
     materials.forEach((m) => m.dispose());
   };
 
-  return { group, updateEngines, dispose };
+  return { group, update, dispose };
 }
 
 /**
- * Stations STRICTLY 19 identical sister Ark Sub-Ships around the Ark Mothership
- * waiting for the player's arrival, arranged in a layered 3-tier spatial arc formation
- * (Lower Vanguard Arc: 7 + Mid Main Crescent: 7 + Upper Command Arc: 5 = 19 ships).
+ * Stations STRICTLY 29 identical sister Ark Sub-Ships (`ark_subship.glb`) in an
+ * orderly 3-deck symmetrical military standby formation beside the Ark Mothership,
+ * leaving 1 prime front-center vanguard slot reserved for Protagonist Lu Mo
+ * (guided by a glowing Blue Spatial Bubble), completing a full 30-ship formation.
  *
- * - All 19 ships clone from a single master prototype (shared GPU geometries, textures & materials).
- * - Wide inter-ship spacing guarantees zero overlap and clear individual legibility from every angle.
- * - Gentle individualized zero-G hover bobbing & subtle attitude drift.
+ * Formation Grid (30 total slots = 29 sister ships + 1 reserved player slot):
+ *   - Main Center Deck (deck =  0): 2 ranks × 5 columns = 10 slots -> (rank +0.5, col 0) RESERVED for Lu Mo, 9 occupied
+ *   - Upper Deck       (deck = +1): 2 ranks × 5 columns = 10 occupied
+ *   - Lower Deck       (deck = -1): 2 ranks × 5 columns = 10 occupied
+ *   - Total occupied sister Ark Sub-Ships: 9 + 10 + 10 = 29
+ *
+ * Every ship faces directly toward the distant alien Dravok Obsidian Destroyer (`targetPosition`).
  */
 export function createArkEscortFleet(
-  armorTextures: PBRTextureSet,
   mothershipCenter: THREE.Vector3,
-  enemyDirection: THREE.Vector3,
+  targetPosition: THREE.Vector3,
+  maxAnisotropy = 4,
 ): ArkEscortFleetRig {
   const group = new THREE.Group();
-  group.name = 'ArkEscortFleet_19';
+  group.name = 'ArkEscortFleet_29';
 
-  // Single master prototype: bake each mesh's transform into geometry grouped by material,
-  // then render all 19 sister ships with ~9 GPU InstancedMeshes instead of 1,700+ draw calls!
-  const prototype = createArkSubShip(armorTextures, { includePointLight: false });
-  prototype.updateEngines(0.48, false, 0);
-  prototype.group.updateMatrixWorld(true);
+  const cfg = UNIVERSE_CONFIG.mothership;
 
-  const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  prototype.group.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    if (!mat) return;
-    const rawGeo = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
-    rawGeo.applyMatrix4(obj.matrixWorld);
-    // Keep strictly position + normal + uv so mergeGeometries succeeds cleanly across every part
-    for (const key of Object.keys(rawGeo.attributes)) {
-      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-        rawGeo.deleteAttribute(key);
-      }
-    }
-    if (!rawGeo.attributes.normal) rawGeo.computeVertexNormals();
-    if (!rawGeo.attributes.uv) {
-      const count = rawGeo.attributes.position.count;
-      rawGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-    }
-    const list = byMaterial.get(mat);
-    if (list) list.push(rawGeo);
-    else byMaterial.set(mat, [rawGeo]);
-  });
+  // Orthonormal fleet basis aimed directly at the distant alien Dravok Destroyer
+  const fleetForward = targetPosition.clone().sub(mothershipCenter).normalize();
+  const worldUp = new THREE.Vector3(0, 1, 0);
+  const fleetRight = new THREE.Vector3().crossVectors(fleetForward, worldUp).normalize();
+  const fleetUp = new THREE.Vector3().crossVectors(fleetRight, fleetForward).normalize();
 
-  const mergedGeos: THREE.BufferGeometry[] = [];
-  const instancedBatches: THREE.InstancedMesh[] = [];
+  // Compute exact orientation quaternion whose local -Z aligns with fleetForward and local +Y with fleetUp
+  const lookHelper = new THREE.Object3D();
+  lookHelper.position.set(0, 0, 0);
+  lookHelper.up.copy(fleetUp);
+  lookHelper.lookAt(fleetForward.clone().negate());
+  const fleetQuat = lookHelper.quaternion.clone();
 
-  for (const [mat, geos] of byMaterial.entries()) {
-    const merged = mergeGeometries(geos, false);
-    geos.forEach((g) => g.dispose());
-    if (!merged) continue;
-    mergedGeos.push(merged);
-    const im = new THREE.InstancedMesh(merged, mat, ARK_ESCORT_SHIP_COUNT);
-    im.frustumCulled = false;
-    group.add(im);
-    instancedBatches.push(im);
+  const formationCenter = mothershipCenter
+    .clone()
+    .addScaledVector(fleetForward, cfg.formationForwardOffset);
+
+  const shipScale = 1.0; // Exact 1:1 true scale match with Lu Mo's Ark Sub-Ship (19 units long)
+
+  interface SlotCoord {
+    deck: number;
+    rank: number;
+    col: number;
+    reservedForPlayer: boolean;
   }
 
-  // Approach-facing horizontal basis: 3-tier spatial arc around Mothership's +Z arrival flank
-  const shipScale = 2.35;
-  const tiers: Array<{ count: number; radius: number; yOffset: number; maxAngleDeg: number }> = [
-    { count: 7, radius: 700, yOffset: -120, maxAngleDeg: 64 }, // Lower Vanguard Arc (7)
-    { count: 7, radius: 795, yOffset: 24, maxAngleDeg: 70 },   // Mid Main Crescent (7)
-    { count: 5, radius: 730, yOffset: 170, maxAngleDeg: 50 },  // Upper Command Arc (5)
-  ]; // Strict total: 7 + 7 + 5 = 19 sister Ark Sub-Ships
+  const slots: SlotCoord[] = [];
+  // Symmetrical 3 decks × 2 ranks × 5 columns = 30 total grid slots
+  // (Front-center slot [deck=0, rank=+0.5, col=0] reserved for Lu Mo's ship -> 29 sister ships)
+  for (const deck of [0, 1, -1]) {
+    for (const rank of [0.5, -0.5]) {
+      for (const col of [-2, -1, 0, 1, 2]) {
+        slots.push({
+          deck,
+          rank,
+          col,
+          reservedForPlayer: deck === 0 && rank === 0.5 && col === 0,
+        });
+      }
+    }
+  }
+
+  interface DogfightProfile {
+    role: FriendlyCombatRole;
+    orbitRadiusA: number;
+    orbitRadiusB: number;
+    vertAmp: number;
+    angularSpeed: number;
+    phaseOffset: number;
+    inclination: number;
+    azimuth: number;
+    direction: number;
+    jinkFreq: number;
+    jinkAmp: number;
+    rollPeriod: number;
+    rollPhase: number;
+  }
+
+  const TRAIL_SAMPLES = 16;
 
   const ships: Array<{
     anchor: THREE.Object3D;
     basePos: THREE.Vector3;
-    baseRotY: number;
     phase: number;
+    state: FriendlyShipCombatState;
+    profile: DogfightProfile;
+    capturedPos: THREE.Vector3;
+    pullTarget: THREE.Vector3;
+    pullProgress: number;
+    lastPos: THREE.Vector3;
+    lastVel: THREE.Vector3;
+    trailHistory: THREE.Vector3[];
+    trailInitialized: boolean;
   }> = [];
 
-  const focusForward = enemyDirection.clone().normalize();
-  const lookTarget = new THREE.Vector3();
+  let dockingSlotPosition = cfg.playerDockingSlotPos.clone();
   let shipIndex = 0;
 
-  for (const tier of tiers) {
-    for (let i = 0; i < tier.count; i++) {
-      const frac = tier.count > 1 ? i / (tier.count - 1) - 0.5 : 0;
-      const angleRad = THREE.MathUtils.degToRad(frac * 2 * tier.maxAngleDeg);
+  // Strictly 5 rear-rank anchor ships stay stationary as fire support (firing blue lasers & missiles);
+  // the remaining 24 ships break formation into high-speed 3D ace dogfighting maneuvers!
+  const FIRE_SUPPORT_SLOT_KEYS = new Set([
+    '0:-0.5:-2',
+    '0:-0.5:0',
+    '0:-0.5:2',
+    '1:-0.5:-1',
+    '-1:-0.5:1',
+  ]);
 
-      const x = mothershipCenter.x + Math.sin(angleRad) * tier.radius;
-      const y = mothershipCenter.y + tier.yOffset + Math.cos(angleRad * 1.4) * 18;
-      const z = mothershipCenter.z + Math.cos(angleRad) * tier.radius;
+  let dogfighterIdx = 0;
 
-      const anchor = new THREE.Object3D();
-      anchor.name = `ArkSisterShip_${String(shipIndex + 1).padStart(2, '0')}`;
-      anchor.scale.setScalar(shipScale);
+  for (const slot of slots) {
+    const pos = formationCenter
+      .clone()
+      .addScaledVector(fleetForward, slot.rank * cfg.formationRankSpacing)
+      .addScaledVector(fleetRight, slot.col * cfg.formationColSpacing)
+      .addScaledVector(fleetUp, slot.deck * cfg.formationDeckSpacing);
 
-      const basePos = new THREE.Vector3(x, y, z);
-      anchor.position.copy(basePos);
-      lookTarget.copy(basePos).sub(focusForward);
-      anchor.lookAt(lookTarget);
-      anchor.updateMatrix();
-      group.add(anchor);
-
-      for (let b = 0; b < instancedBatches.length; b++) {
-        instancedBatches[b].setMatrixAt(shipIndex, anchor.matrix);
-      }
-
-      ships.push({
-        anchor,
-        basePos,
-        baseRotY: anchor.rotation.y,
-        phase: shipIndex * 0.53,
-      });
-      shipIndex++;
+    if (slot.reservedForPlayer) {
+      dockingSlotPosition = pos;
+      continue;
     }
-  }
 
-  for (let b = 0; b < instancedBatches.length; b++) {
-    instancedBatches[b].instanceMatrix.needsUpdate = true;
+    const slotKey = `${slot.deck}:${slot.rank}:${slot.col}`;
+    const role: FriendlyCombatRole = FIRE_SUPPORT_SLOT_KEYS.has(slotKey)
+      ? 'fire_support'
+      : 'dogfighter';
+
+    // Distribute all 24 dogfighters across distinct inclined 3D shells around Dravok (zero collisions!)
+    const df = role === 'dogfighter' ? dogfighterIdx++ : 0;
+    const shell = df % 3; // inner, mid, outer ace attack rings
+    const ringSlot = Math.floor(df / 3);
+    const orbitRadiusA = 205 + shell * 82 + (df % 5) * 14;
+    const orbitRadiusB = 165 + ((shell + 1) % 3) * 76 + (df % 4) * 16;
+    const profile: DogfightProfile = {
+      role,
+      orbitRadiusA,
+      orbitRadiusB,
+      vertAmp: 62 + (df % 4) * 34,
+      angularSpeed: (0.48 + (df % 5) * 0.085) * (shell === 0 ? 1.18 : shell === 1 ? 1.0 : 0.88),
+      phaseOffset: (ringSlot / 8) * Math.PI * 2 + shell * 0.72,
+      inclination: ((df % 6) - 2.5) * 0.34,
+      azimuth: (df * 2.39996) % (Math.PI * 2), // golden angle spread around full 3D sphere
+      direction: df % 2 === 0 ? 1 : -1,
+      jinkFreq: 1.45 + (df % 4) * 0.38,
+      jinkAmp: 16 + (df % 3) * 9,
+      rollPeriod: 5.2 + (df % 5) * 1.15,
+      rollPhase: df * 0.87,
+    };
+
+    const anchor = new THREE.Object3D();
+    anchor.name = `ArkSisterShip_${String(shipIndex + 1).padStart(2, '0')}`;
+    anchor.position.copy(pos);
+    anchor.quaternion.copy(fleetQuat);
+    anchor.scale.setScalar(shipScale);
+    anchor.updateMatrix();
+    group.add(anchor);
+
+    const trailHistory: THREE.Vector3[] = [];
+    for (let k = 0; k < TRAIL_SAMPLES; k++) {
+      trailHistory.push(pos.clone());
+    }
+
+    ships.push({
+      anchor,
+      basePos: pos,
+      phase: shipIndex * 0.41,
+      state: 'alive',
+      profile,
+      capturedPos: pos.clone(),
+      pullTarget: pos.clone(),
+      pullProgress: 0,
+      lastPos: pos.clone(),
+      lastVel: fleetForward.clone().multiplyScalar(10),
+      trailHistory,
+      trailInitialized: false,
+    });
+    shipIndex++;
   }
 
   if (ships.length !== ARK_ESCORT_SHIP_COUNT) {
     throw new Error(`Expected strictly ${ARK_ESCORT_SHIP_COUNT} escort ships, built ${ships.length}`);
   }
 
+  // Build the glowing Blue Spatial Bubble marking Lu Mo's reserved parking position
+  const blueBubble = createBlueDockingBubble(
+    dockingSlotPosition,
+    cfg.dockingBubbleRadius,
+    fleetQuat,
+  );
+  group.add(blueBubble.group);
+
+  // 1. Standby / Stationary Blue Thruster Plumes (1 draw call for stationary ships)
+  const standbyPlumeGeo = new THREE.ConeGeometry(0.48, 3.0, 10, 1, true);
+  standbyPlumeGeo.rotateX(-Math.PI / 2);
+  standbyPlumeGeo.translate(0, -0.75, 10.8);
+  const standbyPlumeMat = createExhaustPlumeMaterial();
+  standbyPlumeMat.uniforms.uIntensity.value = 0.34;
+  const plumeInstanced = new THREE.InstancedMesh(
+    standbyPlumeGeo,
+    standbyPlumeMat,
+    ARK_ESCORT_SHIP_COUNT,
+  );
+  plumeInstanced.frustumCulled = false;
+
+  // 2. High-Speed Fiery Red Afterburner Thruster Plumes (1 draw call for all flying/dogfighting ships!)
+  const redAfterburnerGeo = new THREE.ConeGeometry(1.05, 13.5, 12, 1, true);
+  redAfterburnerGeo.rotateX(-Math.PI / 2);
+  redAfterburnerGeo.translate(0, -0.75, 16.0);
+  const redAfterburnerMat = createExhaustPlumeMaterial();
+  redAfterburnerMat.uniforms.uCoreColor.value.set('#ffe4cc');
+  redAfterburnerMat.uniforms.uOuterColor.value.set('#ff1e38');
+  redAfterburnerMat.uniforms.uIntensity.value = 1.05;
+  const redPlumeInstanced = new THREE.InstancedMesh(
+    redAfterburnerGeo,
+    redAfterburnerMat,
+    ARK_ESCORT_SHIP_COUNT,
+  );
+  redPlumeInstanced.frustumCulled = false;
+
+  // 3. Dynamic 3D Red Plasma Ribbon Trails (1 draw call total for all 29 ships!)
+  const segmentsPerShip = TRAIL_SAMPLES - 1;
+  const vertsPerShip = segmentsPerShip * 6; // 2 triangles per ribbon quad
+  const totalTrailVerts = ARK_ESCORT_SHIP_COUNT * vertsPerShip;
+  const trailPositions = new Float32Array(totalTrailVerts * 3);
+  const trailColors = new Float32Array(totalTrailVerts * 3);
+  const trailGeo = new THREE.BufferGeometry();
+  const trailPosAttr = new THREE.BufferAttribute(trailPositions, 3);
+  trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+  const trailColAttr = new THREE.BufferAttribute(trailColors, 3);
+  trailColAttr.setUsage(THREE.DynamicDrawUsage);
+  trailGeo.setAttribute('position', trailPosAttr);
+  trailGeo.setAttribute('color', trailColAttr);
+  const trailMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  const redTrailMesh = new THREE.Mesh(trailGeo, trailMat);
+  redTrailMesh.frustumCulled = false;
+  redTrailMesh.visible = false;
+  group.add(redTrailMesh);
+
+  const _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (let i = 0; i < ships.length; i++) {
+    plumeInstanced.setMatrixAt(i, ships[i].anchor.matrix);
+    redPlumeInstanced.setMatrixAt(i, _zeroMatrix);
+  }
+  plumeInstanced.instanceMatrix.needsUpdate = true;
+  redPlumeInstanced.instanceMatrix.needsUpdate = true;
+  group.add(plumeInstanced, redPlumeInstanced);
+
+  const instancedHullBatches: THREE.InstancedMesh[] = [];
+  let loaded = false;
+  let disposed = false;
+
+  // Load cached /models/ark_subship.glb once and render all 29 sister ships in 2 GPU InstancedMesh batches!
+  loadShipGlbAsset(MODEL_URLS.arkSubship, maxAnisotropy, false)
+    .then((asset) => {
+      if (disposed) return;
+      for (const part of asset.parts) {
+        const im = new THREE.InstancedMesh(part.geometry, part.material, ARK_ESCORT_SHIP_COUNT);
+        im.name = `ArkEscortBatch_${part.name}`;
+        im.frustumCulled = false;
+        for (let i = 0; i < ships.length; i++) {
+          im.setMatrixAt(i, ships[i].anchor.matrix);
+        }
+        im.instanceMatrix.needsUpdate = true;
+        group.add(im);
+        instancedHullBatches.push(im);
+      }
+      loaded = true;
+    })
+    .catch(() => {
+      // Safe no-op in non-browser verification environments
+    });
+
+  let playerInsideBubble = false;
+  let dockedSmooth = 0;
+  let formationAdvance = 0;
+  let marchThrustRatio = 0;
+  let combatManeuverActive = false;
+  let combatManeuverElapsed = 0;
+  let lastElapsedTime = 0;
+  let trailSampleAccum = 0;
+
+  const _hoverEuler = new THREE.Euler();
+  const _hoverQuat = new THREE.Quaternion();
+  const _shipWorldPos = new THREE.Vector3();
+  const _orbitPos = new THREE.Vector3();
+  const _orbitPosNext = new THREE.Vector3();
+  const _orbitVel = new THREE.Vector3();
+  const _orbitVelNext = new THREE.Vector3();
+  const _orbitAccel = new THREE.Vector3();
+  const _basisForward = new THREE.Vector3();
+  const _basisRight = new THREE.Vector3();
+  const _basisUp = new THREE.Vector3();
+  const _bankQuat = new THREE.Quaternion();
+  const _rollAxis = new THREE.Vector3(0, 0, 1);
+  const _rotMat = new THREE.Matrix4();
+  const _dogfightQuat = new THREE.Quaternion();
+  const _plumeScaleMat = new THREE.Matrix4();
+  const _plumeFinalMat = new THREE.Matrix4();
+  const _trailTangent = new THREE.Vector3();
+  const _trailSide = new THREE.Vector3();
+  const _trailNozzle = new THREE.Vector3();
+
+  // Compute smooth 3D ace dogfight position around Dravok Destroyer at time `t`
+  const evalDogfightPoint = (p: DogfightProfile, t: number, out: THREE.Vector3) => {
+    const theta = p.phaseOffset + t * p.angularSpeed * p.direction;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+
+    // Elliptical attack loop + figure-8 vertical dive/climb + high-G evasive jink
+    const localX = cosT * p.orbitRadiusA + Math.sin(theta * 2.0 + p.rollPhase) * p.jinkAmp;
+    const localZ = sinT * p.orbitRadiusB + Math.cos(t * p.jinkFreq + p.phaseOffset) * (p.jinkAmp * 0.75);
+    const localY =
+      Math.sin(theta * 1.5 + p.rollPhase) * p.vertAmp +
+      Math.cos(t * p.jinkFreq * 0.8 + p.phaseOffset) * 14;
+
+    // Tilt orbit plane by inclination and rotate around Y by azimuth
+    const cosI = Math.cos(p.inclination);
+    const sinI = Math.sin(p.inclination);
+    const tiltedY = localY * cosI - localZ * sinI;
+    const tiltedZ = localY * sinI + localZ * cosI;
+
+    const cosA = Math.cos(p.azimuth);
+    const sinA = Math.sin(p.azimuth);
+    const wx = localX * cosA - tiltedZ * sinA;
+    const wz = localX * sinA + tiltedZ * cosA;
+
+    out.set(targetPosition.x + wx, targetPosition.y + tiltedY, targetPosition.z + wz);
+
+    // Guarantee safe clearance outside Dravok's hull (radius >= 145)
+    const dx = out.x - targetPosition.x;
+    const dy = out.y - targetPosition.y;
+    const dz = out.z - targetPosition.z;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    const minR = 148;
+    if (dSq < minR * minR && dSq > 0.001) {
+      const inv = minR / Math.sqrt(dSq);
+      out.set(targetPosition.x + dx * inv, targetPosition.y + dy * inv, targetPosition.z + dz * inv);
+    }
+  };
+
+  const zeroTrailForShip = (shipIdx: number) => {
+    const baseVert = shipIdx * vertsPerShip * 3;
+    for (let k = 0; k < vertsPerShip * 3; k++) {
+      trailPositions[baseVert + k] = 0;
+      trailColors[baseVert + k] = 0;
+    }
+  };
+
+  const writeRibbonTrail = (shipIdx: number, history: THREE.Vector3[], intensity: number) => {
+    const baseVert = shipIdx * vertsPerShip * 3;
+    let ptr = baseVert;
+    for (let seg = 0; seg < segmentsPerShip; seg++) {
+      const p0 = history[seg];
+      const p1 = history[seg + 1];
+      const frac0 = 1 - seg / segmentsPerShip;
+      const frac1 = 1 - (seg + 1) / segmentsPerShip;
+
+      _trailTangent.subVectors(p0, p1);
+      if (_trailTangent.lengthSq() < 0.0001) {
+        _trailTangent.copy(fleetForward);
+      } else {
+        _trailTangent.normalize();
+      }
+      _trailSide.crossVectors(_trailTangent, worldUp);
+      if (_trailSide.lengthSq() < 0.001) {
+        _trailSide.set(1, 0, 0);
+      } else {
+        _trailSide.normalize();
+      }
+
+      const w0 = 1.65 * frac0 * intensity;
+      const w1 = 1.65 * frac1 * intensity;
+
+      const r0 = 1.0 * frac0 * intensity;
+      const g0 = 0.24 * frac0 * frac0 * intensity;
+      const b0 = 0.14 * frac0 * frac0 * intensity;
+
+      const r1 = 1.0 * frac1 * intensity;
+      const g1 = 0.24 * frac1 * frac1 * intensity;
+      const b1 = 0.14 * frac1 * frac1 * intensity;
+
+      // Quad corners: a(p0-s), b(p0+s), c(p1-s), d(p1+s)
+      const ax = p0.x - _trailSide.x * w0;
+      const ay = p0.y - _trailSide.y * w0;
+      const az = p0.z - _trailSide.z * w0;
+
+      const bx = p0.x + _trailSide.x * w0;
+      const by = p0.y + _trailSide.y * w0;
+      const bz = p0.z + _trailSide.z * w0;
+
+      const cx = p1.x - _trailSide.x * w1;
+      const cy = p1.y - _trailSide.y * w1;
+      const cz = p1.z - _trailSide.z * w1;
+
+      const dx = p1.x + _trailSide.x * w1;
+      const dy = p1.y + _trailSide.y * w1;
+      const dz = p1.z + _trailSide.z * w1;
+
+      // Triangle 1: a, b, c
+      trailPositions[ptr] = ax; trailPositions[ptr + 1] = ay; trailPositions[ptr + 2] = az;
+      trailColors[ptr] = r0; trailColors[ptr + 1] = g0; trailColors[ptr + 2] = b0;
+      ptr += 3;
+      trailPositions[ptr] = bx; trailPositions[ptr + 1] = by; trailPositions[ptr + 2] = bz;
+      trailColors[ptr] = r0; trailColors[ptr + 1] = g0; trailColors[ptr + 2] = b0;
+      ptr += 3;
+      trailPositions[ptr] = cx; trailPositions[ptr + 1] = cy; trailPositions[ptr + 2] = cz;
+      trailColors[ptr] = r1; trailColors[ptr + 1] = g1; trailColors[ptr + 2] = b1;
+      ptr += 3;
+
+      // Triangle 2: b, d, c
+      trailPositions[ptr] = bx; trailPositions[ptr + 1] = by; trailPositions[ptr + 2] = bz;
+      trailColors[ptr] = r0; trailColors[ptr + 1] = g0; trailColors[ptr + 2] = b0;
+      ptr += 3;
+      trailPositions[ptr] = dx; trailPositions[ptr + 1] = dy; trailPositions[ptr + 2] = dz;
+      trailColors[ptr] = r1; trailColors[ptr + 1] = g1; trailColors[ptr + 2] = b1;
+      ptr += 3;
+      trailPositions[ptr] = cx; trailPositions[ptr + 1] = cy; trailPositions[ptr + 2] = cz;
+      trailColors[ptr] = r1; trailColors[ptr + 1] = g1; trailColors[ptr + 2] = b1;
+      ptr += 3;
+    }
+  };
+
+  const setBubbleVisible = (visible: boolean) => {
+    blueBubble.group.visible = visible;
+  };
+
+  const setFormationAdvance = (advanceDistance: number, thrustRatio = 0) => {
+    formationAdvance = advanceDistance;
+    marchThrustRatio = THREE.MathUtils.clamp(thrustRatio, 0, 1);
+  };
+
+  const setCombatManeuverActive = (active: boolean) => {
+    if (active && !combatManeuverActive) {
+      combatManeuverElapsed = 0;
+      for (let i = 0; i < ships.length; i++) {
+        ships[i].trailInitialized = false;
+      }
+    }
+    combatManeuverActive = active;
+  };
+
+  const getPlayerSlotWorldPosition = (advanceDistance: number, out: THREE.Vector3): THREE.Vector3 => {
+    return out.copy(dockingSlotPosition).addScaledVector(fleetForward, advanceDistance);
+  };
+
+  const getAliveFriendlyIndices = (): number[] => {
+    const alive: number[] = [];
+    for (let i = 0; i < ships.length; i++) {
+      if (ships[i].state === 'alive') {
+        alive.push(i);
+      }
+    }
+    return alive;
+  };
+
+  const getFriendlyCombatRole = (index: number): FriendlyCombatRole => {
+    return ships[index]?.profile.role ?? 'dogfighter';
+  };
+
+  const getFriendlyWorldPosition = (index: number, out: THREE.Vector3): THREE.Vector3 => {
+    const s = ships[index];
+    if (!s) return out.set(0, 0, 0);
+    return out.copy(s.anchor.position);
+  };
+
+  const getFriendlyPose = (
+    index: number,
+    outPos: THREE.Vector3,
+    outQuat: THREE.Quaternion,
+    outFwd: THREE.Vector3,
+  ): boolean => {
+    const s = ships[index];
+    if (!s || s.state === 'destroyed') return false;
+    outPos.copy(s.anchor.position);
+    outQuat.copy(s.anchor.quaternion);
+    outFwd.set(0, 0, -1).applyQuaternion(outQuat).normalize();
+    return true;
+  };
+
+  const getFriendlyShipState = (index: number): FriendlyShipCombatState => {
+    return ships[index]?.state ?? 'destroyed';
+  };
+
+  const setFriendlyShipState = (
+    index: number,
+    state: FriendlyShipCombatState,
+    pullTarget?: THREE.Vector3,
+    pullProgress?: number,
+  ) => {
+    const s = ships[index];
+    if (!s) return;
+    // Capture exact live 3D dogfighting position when trapped by lightning or first grabbed by micro black hole
+    if (
+      (state === 'trapped_lightning' && s.state !== 'trapped_lightning') ||
+      (state === 'pulled_blackhole' && s.state !== 'pulled_blackhole')
+    ) {
+      s.capturedPos.copy(s.anchor.position);
+    }
+    s.state = state;
+    if (pullTarget) {
+      s.pullTarget.copy(pullTarget);
+    }
+    if (typeof pullProgress === 'number') {
+      s.pullProgress = THREE.MathUtils.clamp(pullProgress, 0, 1);
+    }
+    if (state === 'destroyed') {
+      zeroTrailForShip(index);
+    }
+  };
+
+  const resetFleet = () => {
+    formationAdvance = 0;
+    marchThrustRatio = 0;
+    combatManeuverActive = false;
+    combatManeuverElapsed = 0;
+    blueBubble.group.visible = true;
+    redTrailMesh.visible = false;
+    for (let i = 0; i < ships.length; i++) {
+      const s = ships[i];
+      s.state = 'alive';
+      s.pullProgress = 0;
+      s.capturedPos.copy(s.basePos);
+      s.lastPos.copy(s.basePos);
+      s.trailInitialized = false;
+      zeroTrailForShip(i);
+      s.anchor.position.copy(s.basePos);
+      s.anchor.quaternion.copy(fleetQuat);
+      s.anchor.scale.setScalar(shipScale);
+      s.anchor.updateMatrix();
+      plumeInstanced.setMatrixAt(i, s.anchor.matrix);
+      redPlumeInstanced.setMatrixAt(i, _zeroMatrix);
+      for (let b = 0; b < instancedHullBatches.length; b++) {
+        instancedHullBatches[b].setMatrixAt(i, s.anchor.matrix);
+      }
+    }
+    plumeInstanced.instanceMatrix.needsUpdate = true;
+    redPlumeInstanced.instanceMatrix.needsUpdate = true;
+    trailPosAttr.needsUpdate = true;
+    trailColAttr.needsUpdate = true;
+    for (let b = 0; b < instancedHullBatches.length; b++) {
+      instancedHullBatches[b].instanceMatrix.needsUpdate = true;
+    }
+  };
+
   const update = (elapsedTime: number, shipPosition?: THREE.Vector3) => {
-    // Skip GPU submission when far beyond visual horizon of the Mothership sector
-    if (shipPosition && shipPosition.distanceTo(mothershipCenter) > 7600) {
+    const dt = lastElapsedTime > 0 ? Math.min(0.05, Math.max(0.001, elapsedTime - lastElapsedTime)) : 0.016;
+    lastElapsedTime = elapsedTime;
+
+    if (shipPosition && shipPosition.distanceTo(mothershipCenter) > 14500) {
       group.visible = false;
+      playerInsideBubble = false;
       return;
     }
     group.visible = true;
 
-    const idlePulse = 0.48 + Math.sin(elapsedTime * 1.15) * 0.04;
-    prototype.updateEngines(idlePulse, false, elapsedTime);
+    if (combatManeuverActive) {
+      combatManeuverElapsed += dt;
+    }
 
+    standbyPlumeMat.uniforms.uTime.value = elapsedTime;
+    const basePlume = 0.30 + 0.06 * Math.sin(elapsedTime * 1.4);
+    standbyPlumeMat.uniforms.uIntensity.value = THREE.MathUtils.lerp(basePlume, 0.72, marchThrustRatio);
+
+    redAfterburnerMat.uniforms.uTime.value = elapsedTime * 1.45;
+    redAfterburnerMat.uniforms.uIntensity.value = 0.96 + 0.14 * Math.sin(elapsedTime * 22);
+
+    // Check whether Lu Mo's ship has entered the Blue Spatial Bubble parking slot
+    playerInsideBubble =
+      blueBubble.group.visible && shipPosition
+        ? shipPosition.distanceTo(dockingSlotPosition) <= cfg.dockingBubbleRadius
+        : false;
+    const targetDocked = playerInsideBubble ? 1.0 : 0.0;
+    dockedSmooth += (targetDocked - dockedSmooth) * 0.08;
+    if (blueBubble.group.visible) {
+      blueBubble.update(elapsedTime, dockedSmooth);
+    }
+
+    const advX = fleetForward.x * formationAdvance;
+    const advY = fleetForward.y * formationAdvance;
+    const advZ = fleetForward.z * formationAdvance;
+
+    trailSampleAccum += dt;
+    const pushTrailNow = trailSampleAccum >= 0.032;
+    if (pushTrailNow) {
+      trailSampleAccum = 0;
+    }
+
+    const COMBAT_ACCEL_DURATION = 4.6;
+    const evalBlendedCombatPos = (
+      baseX: number,
+      baseY: number,
+      baseZ: number,
+      p: DogfightProfile,
+      localT: number,
+      out: THREE.Vector3,
+    ) => {
+      if (localT <= 0) {
+        out.set(baseX, baseY, baseZ);
+        return;
+      }
+      // Smooth slow-to-fast integrated phase clock: velocity starts at 0 and accelerates smoothly to 1.0x
+      const uAccel = Math.min(1, localT / COMBAT_ACCEL_DURATION);
+      const phaseT =
+        localT <= COMBAT_ACCEL_DURATION
+          ? (COMBAT_ACCEL_DURATION / 2.85) * Math.pow(uAccel, 2.85)
+          : COMBAT_ACCEL_DURATION / 2.85 + (localT - COMBAT_ACCEL_DURATION);
+
+      // Slow-start cubic ease-in breakout from formation into attack orbit (zero initial jerk)
+      const breakoutU = Math.min(1, localT / 4.4);
+      const breakoutBlend = breakoutU * breakoutU * (3 - 2 * breakoutU) * Math.pow(breakoutU, 0.55);
+
+      evalDogfightPoint(p, phaseT, out);
+      out.set(
+        THREE.MathUtils.lerp(baseX, out.x, breakoutBlend),
+        THREE.MathUtils.lerp(baseY, out.y, breakoutBlend),
+        THREE.MathUtils.lerp(baseZ, out.z, breakoutBlend),
+      );
+    };
+
+    let anyRedTrailVisible = false;
+
+    // Update all 29 sister Ark sub-ships according to role (5 stationary fire support vs 24 ace dogfighters)
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      const bobY = Math.sin(elapsedTime * 0.45 + s.phase) * 2.1;
-      const driftX = Math.cos(elapsedTime * 0.28 + s.phase) * 0.85;
-      s.anchor.position.set(s.basePos.x + driftX, s.basePos.y + bobY, s.basePos.z);
-      s.anchor.rotation.z = Math.sin(elapsedTime * 0.34 + s.phase) * 0.035;
-      s.anchor.rotation.y = s.baseRotY + Math.cos(elapsedTime * 0.24 + s.phase) * 0.018;
-      s.anchor.updateMatrix();
 
-      for (let b = 0; b < instancedBatches.length; b++) {
-        instancedBatches[b].setMatrixAt(i, s.anchor.matrix);
+      if (s.state === 'destroyed') {
+        s.anchor.scale.setScalar(0);
+        s.anchor.updateMatrix();
+        plumeInstanced.setMatrixAt(i, _zeroMatrix);
+        redPlumeInstanced.setMatrixAt(i, _zeroMatrix);
+        zeroTrailForShip(i);
+        for (let b = 0; b < instancedHullBatches.length; b++) {
+          instancedHullBatches[b].setMatrixAt(i, _zeroMatrix);
+        }
+        continue;
+      }
+
+      let useRedAfterburner = false;
+      let redPlumeLenScale = 1.0;
+
+      if (s.state === 'trapped_lightning') {
+        // Frozen at exact captured 3D position with violent electric tremor
+        const jitterX = Math.sin(elapsedTime * 54 + s.phase) * 0.85;
+        const jitterY = Math.cos(elapsedTime * 61 + s.phase) * 0.85;
+        const jitterZ = Math.sin(elapsedTime * 47 + s.phase) * 0.65;
+        s.anchor.position.set(
+          s.capturedPos.x + jitterX,
+          s.capturedPos.y + jitterY,
+          s.capturedPos.z + jitterZ,
+        );
+        _hoverEuler.set(
+          Math.sin(elapsedTime * 43 + s.phase) * 0.11,
+          Math.cos(elapsedTime * 39 + s.phase) * 0.11,
+          Math.sin(elapsedTime * 51 + s.phase) * 0.16,
+        );
+        _hoverQuat.setFromEuler(_hoverEuler);
+        s.anchor.quaternion.copy(fleetQuat).multiply(_hoverQuat);
+        s.anchor.scale.setScalar(shipScale);
+        s.anchor.updateMatrix();
+        zeroTrailForShip(i);
+      } else if (s.state === 'pulled_blackhole') {
+        // Pulled & spiraled from exact live combat position into micro black hole until swallowed
+        const p = s.pullProgress;
+        const ease = p * p;
+        const spiralAngle = p * Math.PI * 5.2;
+        const spiralRadius = (1 - p) * 7.5;
+        s.anchor.position.lerpVectors(s.capturedPos, s.pullTarget, ease);
+        s.anchor.position.x += Math.cos(spiralAngle) * spiralRadius;
+        s.anchor.position.y += Math.sin(spiralAngle) * spiralRadius;
+
+        _hoverEuler.set(p * 4.5, p * 6.8, p * 8.2);
+        _hoverQuat.setFromEuler(_hoverEuler);
+        s.anchor.quaternion.copy(fleetQuat).multiply(_hoverQuat);
+        const shrink = Math.max(0.03, (1 - p * 0.96) * shipScale);
+        s.anchor.scale.setScalar(shrink);
+        s.anchor.updateMatrix();
+        zeroTrailForShip(i);
+      } else if (combatManeuverActive && s.profile.role === 'dogfighter') {
+        // SLOW-TO-FAST ENGINE SPOOL-UP -> HIGH-SPEED 3D ACE DOGFIGHT MANEUVERS WITH RED TRAILS
+        const p = s.profile;
+        const launchDelay = (i % 6) * 0.08;
+        const localT = Math.max(0, combatManeuverElapsed - launchDelay);
+        const accelRatio = THREE.MathUtils.smoothstep(localT, 0, COMBAT_ACCEL_DURATION);
+        const eps = 0.04;
+
+        const formX = s.basePos.x + advX;
+        const formY = s.basePos.y + advY;
+        const formZ = s.basePos.z + advZ;
+
+        evalBlendedCombatPos(formX, formY, formZ, p, localT, _orbitPos);
+        evalBlendedCombatPos(formX, formY, formZ, p, localT + eps, _orbitPosNext);
+        evalBlendedCombatPos(formX, formY, formZ, p, localT + eps * 2, _orbitVelNext);
+
+        _orbitVel.subVectors(_orbitPosNext, _orbitPos).divideScalar(eps);
+        _orbitVelNext.sub(_orbitPosNext).divideScalar(eps);
+        _orbitAccel.subVectors(_orbitVelNext, _orbitVel).divideScalar(eps);
+
+        s.anchor.position.copy(_orbitPos);
+
+        // Velocity-aligned heading smoothly transitioning from formation heading as speed rises from 0
+        const speedMag = _orbitVel.length();
+        const headingBlend = THREE.MathUtils.smoothstep(speedMag, 6.0, 48.0);
+        if (speedMag > 1.5) {
+          _basisForward.copy(_orbitVel).divideScalar(speedMag);
+        } else {
+          _basisForward.copy(fleetForward);
+        }
+
+        // Compute ship right/up with lateral-G banking scaling up with velocity
+        _basisRight.crossVectors(_basisForward, worldUp);
+        if (_basisRight.lengthSq() < 0.001) {
+          _basisRight.copy(fleetRight);
+        } else {
+          _basisRight.normalize();
+        }
+        _basisUp.crossVectors(_basisRight, _basisForward).normalize();
+
+        const lateralG = _orbitAccel.dot(_basisRight);
+        let bankAngle = THREE.MathUtils.clamp(-lateralG * 0.011, -1.15, 1.15) * accelRatio;
+
+        // Periodic crisp 360° ace barrel roll maneuver once accelerated past launch ramp
+        if (localT > COMBAT_ACCEL_DURATION * 0.72) {
+          const cycle = (localT + p.rollPhase) % p.rollPeriod;
+          if (cycle < 1.15) {
+            const rU = cycle / 1.15;
+            const rSmooth = rU * rU * (3 - 2 * rU);
+            bankAngle += rSmooth * Math.PI * 2 * p.direction;
+          }
+        }
+
+        // Build orthonormal rotation matrix (local -Z = forward, +X = right, +Y = up)
+        _rotMat.makeBasis(
+          _basisRight,
+          _basisUp,
+          _orbitVelNext.copy(_basisForward).negate(),
+        );
+        _dogfightQuat.setFromRotationMatrix(_rotMat);
+        _bankQuat.setFromAxisAngle(_rollAxis, bankAngle);
+        _dogfightQuat.multiply(_bankQuat);
+
+        s.anchor.quaternion.copy(fleetQuat).slerp(_dogfightQuat, headingBlend);
+        s.anchor.scale.setScalar(shipScale);
+        s.anchor.updateMatrix();
+        s.lastPos.copy(s.anchor.position);
+
+        // Ignite crimson afterburners smoothly as speed ramps from slow to full ace velocity
+        const trailPower = THREE.MathUtils.smoothstep(speedMag, 12.0, 125.0);
+        if (trailPower > 0.04) {
+          useRedAfterburner = true;
+          redPlumeLenScale = THREE.MathUtils.lerp(0.26, 1.65, THREE.MathUtils.clamp(speedMag / 165, 0, 1));
+        }
+
+        // Update 3D red ribbon flight trail behind aft thruster nozzle
+        _trailNozzle.set(0, -0.75, 10.2).applyQuaternion(s.anchor.quaternion).add(s.anchor.position);
+        if (!s.trailInitialized) {
+          for (let k = 0; k < TRAIL_SAMPLES; k++) {
+            s.trailHistory[k].copy(_trailNozzle);
+          }
+          s.trailInitialized = true;
+        } else if (pushTrailNow) {
+          for (let k = TRAIL_SAMPLES - 1; k > 0; k--) {
+            s.trailHistory[k].copy(s.trailHistory[k - 1]);
+          }
+          s.trailHistory[0].copy(_trailNozzle);
+        } else {
+          s.trailHistory[0].copy(_trailNozzle);
+        }
+
+        if (trailPower > 0.03) {
+          writeRibbonTrail(i, s.trailHistory, trailPower);
+          anyRedTrailVisible = true;
+        } else {
+          zeroTrailForShip(i);
+        }
+      } else {
+        // Stationary fire-support ships during combat, OR all 29 ships during standby / formation march
+        const bobAmp = marchThrustRatio > 0.05 ? 0.22 : 0.78;
+        const bobY = Math.sin(elapsedTime * 0.42 + s.phase) * bobAmp;
+        s.anchor.position.set(s.basePos.x + advX, s.basePos.y + advY + bobY, s.basePos.z + advZ);
+
+        const eulerAmp = marchThrustRatio > 0.05 ? 0.3 : 1.0;
+        _hoverEuler.set(
+          Math.sin(elapsedTime * 0.25 + s.phase) * 0.008 * eulerAmp,
+          Math.cos(elapsedTime * 0.21 + s.phase) * 0.010 * eulerAmp,
+          Math.sin(elapsedTime * 0.33 + s.phase) * 0.014 * eulerAmp,
+        );
+        _hoverQuat.setFromEuler(_hoverEuler);
+        s.anchor.quaternion.copy(fleetQuat).multiply(_hoverQuat);
+        s.anchor.scale.setScalar(shipScale);
+        s.anchor.updateMatrix();
+        s.lastPos.copy(s.anchor.position);
+
+        // During high-speed vanguard march, show red afterburner plumes too!
+        if (marchThrustRatio > 0.12) {
+          useRedAfterburner = true;
+          redPlumeLenScale = 0.55 + marchThrustRatio * 0.95;
+          _trailNozzle.set(0, -0.75, 10.2).applyQuaternion(s.anchor.quaternion).add(s.anchor.position);
+          if (!s.trailInitialized) {
+            for (let k = 0; k < TRAIL_SAMPLES; k++) {
+              s.trailHistory[k].copy(_trailNozzle);
+            }
+            s.trailInitialized = true;
+          } else if (pushTrailNow) {
+            for (let k = TRAIL_SAMPLES - 1; k > 0; k--) {
+              s.trailHistory[k].copy(s.trailHistory[k - 1]);
+            }
+            s.trailHistory[0].copy(_trailNozzle);
+          } else {
+            s.trailHistory[0].copy(_trailNozzle);
+          }
+          writeRibbonTrail(i, s.trailHistory, marchThrustRatio * 0.75);
+          anyRedTrailVisible = true;
+        } else {
+          s.trailInitialized = false;
+          zeroTrailForShip(i);
+        }
+      }
+
+      if (useRedAfterburner) {
+        plumeInstanced.setMatrixAt(i, _zeroMatrix);
+        _plumeScaleMat.makeScale(1.0, 1.0, redPlumeLenScale);
+        _plumeFinalMat.multiplyMatrices(s.anchor.matrix, _plumeScaleMat);
+        redPlumeInstanced.setMatrixAt(i, _plumeFinalMat);
+      } else {
+        redPlumeInstanced.setMatrixAt(i, _zeroMatrix);
+        plumeInstanced.setMatrixAt(i, s.anchor.matrix);
+      }
+
+      for (let b = 0; b < instancedHullBatches.length; b++) {
+        instancedHullBatches[b].setMatrixAt(i, s.anchor.matrix);
       }
     }
 
-    for (let b = 0; b < instancedBatches.length; b++) {
-      instancedBatches[b].instanceMatrix.needsUpdate = true;
+    plumeInstanced.instanceMatrix.needsUpdate = true;
+    redPlumeInstanced.instanceMatrix.needsUpdate = true;
+    redTrailMesh.visible = anyRedTrailVisible;
+    if (anyRedTrailVisible) {
+      trailPosAttr.needsUpdate = true;
+      trailColAttr.needsUpdate = true;
+    }
+    for (let b = 0; b < instancedHullBatches.length; b++) {
+      instancedHullBatches[b].instanceMatrix.needsUpdate = true;
     }
   };
 
   const dispose = () => {
-    mergedGeos.forEach((g) => g.dispose());
-    prototype.dispose();
+    disposed = true;
+    blueBubble.dispose();
+    standbyPlumeGeo.dispose();
+    standbyPlumeMat.dispose();
+    redAfterburnerGeo.dispose();
+    redAfterburnerMat.dispose();
+    trailGeo.dispose();
+    trailMat.dispose();
+    // Shared GLB geometries/materials remain cached in modelLoader for instant re-entry
   };
 
-  return { group, shipCount: ships.length, update, dispose };
+  return {
+    group,
+    shipCount: ships.length,
+    dockingSlotPosition: dockingSlotPosition.clone(),
+    dockingBubbleRadius: cfg.dockingBubbleRadius,
+    fleetForward: fleetForward.clone(),
+    fleetQuaternion: fleetQuat.clone(),
+    isPlayerDockedInBubble: () => playerInsideBubble,
+    isModelLoaded: () => loaded,
+    setBubbleVisible,
+    setFormationAdvance,
+    setCombatManeuverActive,
+    getPlayerSlotWorldPosition,
+    getAliveFriendlyIndices,
+    getFriendlyCombatRole,
+    getFriendlyWorldPosition,
+    getFriendlyPose,
+    getFriendlyShipState,
+    setFriendlyShipState,
+    resetFleet,
+    update,
+    dispose,
+  };
 }

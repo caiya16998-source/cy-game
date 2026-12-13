@@ -17,20 +17,12 @@ export interface BlackHoleRig {
   dispose: () => void;
 }
 
-export interface AzurePlanetRig {
-  group: THREE.Group;
-  center: THREE.Vector3;
-  radius: number;
-  update: (dt: number) => void;
-  dispose: () => void;
-}
-
 /**
- * Builds humanity's homeworld — 3D Earth (地球):
- * - High-resolution procedural continents, deep cerulean oceans with specular sun-glint, polar ice caps
- * - Separate gently drifting 3D white cloud shell casting subtle depth over the surface
- * - Delicate warm golden night-side city lights appearing only across the dark terminator
- * - Rayleigh-scattering azure atmospheric Fresnel halo along the sunlit & twilight limb
+ * Builds humanity's homeworld — Crystal-Clear High-Definition 3D Earth (地球):
+ * - Razor-sharp 2048×1024 continents (Americas, Greenland, Eurasia, Africa, Australia) & deep sapphire oceans
+ * - Crisp elevated cloud deck featuring Atlantic & Pacific spiral hurricanes without obscuring coastlines
+ * - Sparkling golden-amber metropolitan city lights gleaming across coastal hubs & night-side terminator
+ * - Vivid dual-layer electric sky-blue Rayleigh atmospheric Fresnel rim halo (fog-immune for maximum clarity)
  */
 export function createEarthBody(
   position: THREE.Vector3,
@@ -39,7 +31,7 @@ export function createEarthBody(
   maxAnisotropy: number,
 ): EarthRig {
   const group = new THREE.Group();
-  group.name = 'Earth';
+  group.name = 'Earth_HD';
   group.position.copy(position);
 
   const textures = createEarthTextures(maxAnisotropy);
@@ -55,32 +47,33 @@ export function createEarthBody(
     return m;
   };
 
-  // Axial tilt (23.4°)
+  // Subtle natural axial tilt keeping Americas & Greenland prominently framed
   const axialTilt = new THREE.Group();
-  axialTilt.rotation.z = THREE.MathUtils.degToRad(23.4);
-  axialTilt.rotation.x = THREE.MathUtils.degToRad(10);
+  axialTilt.rotation.z = THREE.MathUtils.degToRad(14.5);
+  axialTilt.rotation.x = THREE.MathUtils.degToRad(6.5);
   group.add(axialTilt);
 
-  // 1. Primary Earth Surface Sphere (oceans reflect sunlight cleanly, continents stay matte)
-  const earthGeo = trackGeo(new THREE.SphereGeometry(radius, 72, 48));
+  // 1. High-Definition Earth Surface Sphere (crisp oceans & vibrant lush continents, fog: false for optical clarity)
+  const earthGeo = trackGeo(new THREE.SphereGeometry(radius, 96, 64));
   const earthMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: textures.map,
       bumpMap: textures.bumpMap,
-      bumpScale: 3.4,
+      bumpScale: 4.2,
       roughnessMap: textures.roughnessMap,
-      roughness: 0.92,
-      metalness: 0.08,
-      envMapIntensity: 0.14,
+      roughness: 0.88,
+      metalness: 0.06,
+      envMapIntensity: 0.22,
+      fog: false,
     }),
   );
   const earthMesh = new THREE.Mesh(earthGeo, earthMat);
-  // Orient recognizable Americas/Atlantic sunlit face toward the approaching ship
-  earthMesh.rotation.y = 1.95;
+  // Orient Americas + Greenland + Atlantic hurricane directly toward the player's starting ship
+  earthMesh.rotation.y = 0.92;
   axialTilt.add(earthMesh);
 
-  // 2. Night-Side City Lights Shader Shell (visible strictly on the dark shadowed hemisphere)
-  const nightGeo = trackGeo(new THREE.SphereGeometry(radius * 1.0025, 64, 40));
+  // 2. Sparkling Golden City Lights Shell (bright across twilight/night terminator + subtle glint on sunlit coastal metros)
+  const nightGeo = trackGeo(new THREE.SphereGeometry(radius * 1.0022, 80, 56));
   const nightMat = trackMat(
     new THREE.ShaderMaterial({
       uniforms: {
@@ -104,47 +97,51 @@ export function createEarthBody(
 
         void main() {
           float sunDot = dot(normalize(vWorldNormal), normalize(uSunDir));
-          float nightMask = smoothstep(0.08, -0.26, sunDot);
-          vec3 lights = texture2D(uNightMap, vUv).rgb * nightMask * 0.85;
+          // Full glow across night/twilight plus subtle golden sparkle along coastal metro hubs (echoing reference Earth)
+          float nightBoost = smoothstep(0.35, -0.22, sunDot);
+          float weight = mix(0.42, 1.05, nightBoost);
+          vec3 lights = texture2D(uNightMap, vUv).rgb * weight;
           float alpha = max(lights.r, max(lights.g, lights.b));
-          if (alpha < 0.01) discard;
-          gl_FragColor = vec4(lights, alpha);
+          if (alpha < 0.012) discard;
+          gl_FragColor = vec4(lights, clamp(alpha, 0.0, 0.96));
         }
       `,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      fog: false,
     }),
   );
   const nightMesh = new THREE.Mesh(nightGeo, nightMat);
   nightMesh.rotation.y = earthMesh.rotation.y;
   axialTilt.add(nightMesh);
 
-  // 3. Elevated Swirling Atmospheric Cloud Deck
-  const cloudGeo = trackGeo(new THREE.SphereGeometry(radius * 1.013, 64, 44));
+  // 3. Elevated Crisp Swirling Atmospheric Cloud Deck (Atlantic & Pacific cyclones + trade-wind bands)
+  const cloudGeo = trackGeo(new THREE.SphereGeometry(radius * 1.0095, 84, 56));
   const cloudMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: textures.cloudsMap,
       transparent: true,
-      opacity: 0.92,
-      roughness: 0.95,
+      opacity: 0.94,
+      roughness: 0.94,
       metalness: 0.0,
       depthWrite: false,
-      envMapIntensity: 0.1,
+      envMapIntensity: 0.14,
+      fog: false,
     }),
   );
   const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
-  cloudMesh.rotation.y = 1.65;
+  cloudMesh.rotation.y = earthMesh.rotation.y;
   axialTilt.add(cloudMesh);
 
-  // 4. Rayleigh-Scattering Azure Atmospheric Rim Halo (crisp Blue Marble edge glow)
-  const atmoGeo = trackGeo(new THREE.SphereGeometry(radius * 1.045, 64, 48));
-  const atmoMat = trackMat(
+  // 4A. Inner Tight Electric Sky-Blue Rayleigh Atmosphere Shell (crisp Blue Marble limb glow)
+  const atmoInnerGeo = trackGeo(new THREE.SphereGeometry(radius * 1.032, 72, 52));
+  const atmoInnerMat = trackMat(
     new THREE.ShaderMaterial({
       uniforms: {
         uSunDir: { value: sunDirection.clone().normalize() },
-        uDayGlow: { value: new THREE.Color('#6ec0ff') },
-        uLimbGlow: { value: new THREE.Color('#2168c9') },
+        uDayGlow: { value: new THREE.Color('#78dcff') },
+        uLimbGlow: { value: new THREE.Color('#1d7cf2') },
       },
       vertexShader: `
         varying vec3 vWorldNormal;
@@ -167,30 +164,74 @@ export function createEarthBody(
           vec3 N = normalize(vWorldNormal);
           vec3 V = normalize(cameraPosition - vWorldPos);
           float ndotv = max(dot(N, V), 0.0);
-          float fresnel = pow(1.0 - ndotv, 3.1);
+          float fresnel = pow(1.0 - ndotv, 2.85);
 
           float sunDot = dot(N, normalize(uSunDir));
-          float sunlit = smoothstep(-0.25, 0.45, sunDot);
-          float twilight = smoothstep(-0.55, 0.10, sunDot) * 0.22;
+          float sunlit = smoothstep(-0.35, 0.45, sunDot);
+          float rimBase = 0.36 + 0.64 * sunlit;
 
-          vec3 col = mix(uLimbGlow, uDayGlow, sunlit);
-          float alpha = fresnel * (sunlit * 0.78 + twilight);
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.88));
+          vec3 col = mix(uLimbGlow, uDayGlow, clamp(sunlit * 0.72 + fresnel * 0.45, 0.0, 1.0));
+          float alpha = fresnel * rimBase * 0.94;
+          gl_FragColor = vec4(col * 0.94, clamp(alpha, 0.0, 0.92));
         }
       `,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.FrontSide,
+      fog: false,
     }),
   );
-  const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
-  group.add(atmoMesh);
+  group.add(new THREE.Mesh(atmoInnerGeo, atmoInnerMat));
+
+  // 4B. Outer Luminous Sapphire Atmospheric Corona (BackSide scattering aura around Earth's silhouette)
+  const atmoOuterGeo = trackGeo(new THREE.SphereGeometry(radius * 1.088, 64, 48));
+  const atmoOuterMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uSunDir: { value: sunDirection.clone().normalize() },
+      },
+      vertexShader: `
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uSunDir;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          // On BackSide sphere, dot(N, V) is negative; edges approach 0 -> peaks crisply just outside Earth's rim
+          float edge = clamp(0.62 - abs(dot(N, V)), 0.0, 1.0);
+          float glow = pow(edge / 0.62, 3.2);
+          float sunlit = 0.45 + 0.55 * smoothstep(-0.35, 0.45, dot(N, normalize(uSunDir)));
+          vec3 col = mix(vec3(0.08, 0.45, 0.95), vec3(0.45, 0.85, 1.0), glow);
+          float alpha = glow * sunlit * 0.62;
+          if (alpha < 0.006) discard;
+          gl_FragColor = vec4(col * 0.90, clamp(alpha, 0.0, 0.68));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      fog: false,
+    }),
+  );
+  group.add(new THREE.Mesh(atmoOuterGeo, atmoOuterMat));
 
   const update = (dt: number) => {
-    earthMesh.rotation.y += dt * 0.011;
+    earthMesh.rotation.y += dt * 0.009;
     nightMesh.rotation.y = earthMesh.rotation.y;
-    cloudMesh.rotation.y += dt * 0.0155;
+    cloudMesh.rotation.y += dt * 0.013;
   };
 
   const dispose = () => {
@@ -201,231 +242,6 @@ export function createEarthBody(
     textures.roughnessMap.dispose();
     textures.cloudsMap.dispose();
     textures.nightLightsMap.dispose();
-  };
-
-  return {
-    group,
-    center: position.clone(),
-    radius,
-    update,
-    dispose,
-  };
-}
-
-/**
- * Builds the massive Azure Ocean World (蔚蓝星球) encountered after emerging from the
- * Black Hole & Spacetime Storm corridor:
- * - Deep cerulean & sapphire oceans with subtle shallow turquoise currents
- * - Multi-layered slowly drifting procedural white cloud deck
- * - Luminous azure Rayleigh atmospheric Fresnel rim halo
- */
-export function createAzurePlanetBody(
-  position: THREE.Vector3,
-  radius: number,
-  sunDirection: THREE.Vector3,
-  maxAnisotropy: number,
-): AzurePlanetRig {
-  const group = new THREE.Group();
-  group.name = 'AzureOceanPlanet';
-  group.position.copy(position);
-
-  const geometries: THREE.BufferGeometry[] = [];
-  const materials: THREE.Material[] = [];
-  const textures: THREE.Texture[] = [];
-
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    geometries.push(g);
-    return g;
-  };
-  const trackMat = <T extends THREE.Material>(m: T): T => {
-    materials.push(m);
-    return m;
-  };
-  const trackTex = <T extends THREE.Texture>(t: T): T => {
-    textures.push(t);
-    return t;
-  };
-
-  // Generate dedicated high-res sapphire ocean + drifting cloud CanvasTextures
-  const makeOceanTex = (): THREE.CanvasTexture => {
-    const w = 1024;
-    const h = 512;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d')!;
-
-    // Deep azure ocean latitude gradient (polar pale ice -> rich sapphire -> equatorial cyan-blue)
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0.0, '#cfe8fa');
-    grad.addColorStop(0.08, '#5aa4e6');
-    grad.addColorStop(0.26, '#1455a6');
-    grad.addColorStop(0.5, '#0c3f8a');
-    grad.addColorStop(0.74, '#1455a6');
-    grad.addColorStop(0.92, '#5aa4e6');
-    grad.addColorStop(1.0, '#cfe8fa');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle deep-sea current swirls & turquoise archipelago shoals
-    for (let i = 0; i < 42; i++) {
-      const cx = ((i * 197) % w);
-      const cy = 65 + ((i * 89) % (h - 130));
-      const rx = 55 + (i % 5) * 34;
-      const ry = 22 + (i % 4) * 14;
-      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
-      if (i % 3 === 0) {
-        g.addColorStop(0, 'rgba(56, 178, 224, 0.34)');
-        g.addColorStop(0.55, 'rgba(26, 118, 194, 0.16)');
-        g.addColorStop(1, 'rgba(12, 63, 138, 0)');
-      } else {
-        g.addColorStop(0, 'rgba(9, 44, 102, 0.35)');
-        g.addColorStop(1, 'rgba(12, 63, 138, 0)');
-      }
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, (i % 7) * 0.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.anisotropy = Math.max(1, maxAnisotropy);
-    return tex;
-  };
-
-  const makeCloudTex = (): THREE.CanvasTexture => {
-    const w = 1024;
-    const h = 512;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, w, h);
-
-    // Sweeping cyclone bands and fluffy trade-wind cloud systems
-    for (let i = 0; i < 95; i++) {
-      const cx = (i * 131 + 40) % w;
-      const cy = 38 + ((i * 73) % (h - 76));
-      const rx = 38 + (i % 6) * 28;
-      const ry = 10 + (i % 4) * 8;
-      const alpha = 0.28 + (i % 5) * 0.11;
-      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
-      g.addColorStop(0, `rgba(244, 250, 255, ${alpha})`);
-      g.addColorStop(0.55, `rgba(222, 240, 255, ${alpha * 0.52})`);
-      g.addColorStop(1, 'rgba(222, 240, 255, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, ((i % 5) - 2) * 0.12, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.anisotropy = Math.max(1, maxAnisotropy);
-    return tex;
-  };
-
-  const oceanTex = trackTex(makeOceanTex());
-  const cloudTex = trackTex(makeCloudTex());
-
-  const axialTilt = new THREE.Group();
-  axialTilt.rotation.set(0.14, 0, -0.22);
-  group.add(axialTilt);
-
-  // 1. Primary Ocean Sphere
-  const surfaceGeo = trackGeo(new THREE.SphereGeometry(radius, 72, 48));
-  const surfaceMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: oceanTex,
-      roughness: 0.42,
-      metalness: 0.12,
-      envMapIntensity: 0.22,
-    }),
-  );
-  const surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
-  axialTilt.add(surfaceMesh);
-
-  // 2. Drifting White Cloud Shell (inner + outer thin cirrus for parallax)
-  const cloudGeo = trackGeo(new THREE.SphereGeometry(radius * 1.014, 64, 44));
-  const cloudMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: cloudTex,
-      transparent: true,
-      opacity: 0.92,
-      roughness: 0.92,
-      metalness: 0.0,
-      depthWrite: false,
-      envMapIntensity: 0.12,
-    }),
-  );
-  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
-  axialTilt.add(cloudMesh);
-
-  // 3. Radiant Azure Atmospheric Scattering Halo
-  const atmoGeo = trackGeo(new THREE.SphereGeometry(radius * 1.052, 64, 48));
-  const atmoMat = trackMat(
-    new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDir: { value: sunDirection.clone().normalize() },
-        uDayGlow: { value: new THREE.Color('#7cd0ff') },
-        uLimbGlow: { value: new THREE.Color('#1d6fd6') },
-      },
-      vertexShader: `
-        varying vec3 vWorldNormal;
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          vWorldNormal = normalize(mat3(modelMatrix) * normal);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uSunDir;
-        uniform vec3 uDayGlow;
-        uniform vec3 uLimbGlow;
-        varying vec3 vWorldNormal;
-        varying vec3 vWorldPos;
-
-        void main() {
-          vec3 N = normalize(vWorldNormal);
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          float ndotv = max(dot(N, V), 0.0);
-          float fresnel = pow(1.0 - ndotv, 2.9);
-
-          float sunDot = dot(N, normalize(uSunDir));
-          float sunlit = smoothstep(-0.22, 0.45, sunDot);
-          float twilight = smoothstep(-0.55, 0.12, sunDot) * 0.28;
-
-          vec3 col = mix(uLimbGlow, uDayGlow, sunlit);
-          float alpha = fresnel * (sunlit * 0.84 + twilight);
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.9));
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.FrontSide,
-    }),
-  );
-  const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
-  group.add(atmoMesh);
-
-  const update = (dt: number) => {
-    surfaceMesh.rotation.y += dt * 0.008;
-    cloudMesh.rotation.y += dt * 0.015;
-    cloudMesh.rotation.x += dt * 0.0012;
-  };
-
-  const dispose = () => {
-    geometries.forEach((g) => g.dispose());
-    materials.forEach((m) => m.dispose());
-    textures.forEach((t) => t.dispose());
   };
 
   return {
@@ -776,127 +592,6 @@ export function createBlackHoleBody(
     group,
     center: position.clone(),
     eventHorizonRadius,
-    update,
-    dispose,
-  };
-}
-
-export interface DistantAlienFleetRig {
-  group: THREE.Group;
-  direction: THREE.Vector3;
-  update: (elapsedTime: number, shipPosition: THREE.Vector3) => void;
-  dispose: () => void;
-}
-
-/**
- * Builds an ominous, forever-unreachable Distant Alien Hostile Fleet pinned to the infinite
- * cosmic horizon on the port-upper flank (completely separate from Earth, Ringed Planet,
- * Black Hole, and Ark Mothership).
- *
- * Uses the user's supplied alien fleet artwork (`/assets/aistudio/image_d07c4b6d.png`),
- * cropped strictly to the hostile armada silhouettes with soft elliptical & planet-limb
- * feathering, seamless deep-space sky blending, and horizon-locked positioning
- * (`shipPos + dir * dist`) so the player can fly toward it forever without ever getting closer.
- */
-export function createDistantAlienFleet(
-  direction: THREE.Vector3,
-  horizonDistance: number,
-  maxAnisotropy: number,
-): DistantAlienFleetRig {
-  const group = new THREE.Group();
-  group.name = 'DistantAlienFleet';
-
-  const dir = direction.clone().normalize();
-  const loader = new THREE.TextureLoader();
-  const fleetTex = loader.load('/assets/aistudio/image_d07c4b6d.png');
-  fleetTex.colorSpace = THREE.SRGBColorSpace;
-  fleetTex.anisotropy = Math.max(1, maxAnisotropy);
-  fleetTex.wrapS = THREE.ClampToEdgeWrapping;
-  fleetTex.wrapT = THREE.ClampToEdgeWrapping;
-
-  // True aspect ratio of the cropped alien armada region on 16:9:
-  // u: 0.27..0.99 (width = 0.72 * 16 = 11.52), OpenGL v: 0.14..0.78 (height = 0.64 * 9 = 5.76) => aspect = 2.0
-  const planeWidth = 3800;
-  const planeHeight = 1900;
-  const geo = new THREE.PlaneGeometry(planeWidth, planeHeight);
-
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: fleetTex },
-      uTime: { value: 0 },
-      // OpenGL bottom-left UV crop isolating strictly the hostile alien armada on the right/center
-      uCropMin: { value: new THREE.Vector2(0.27, 0.14) },
-      uCropMax: { value: new THREE.Vector2(0.99, 0.78) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uMap;
-      uniform float uTime;
-      uniform vec2 uCropMin;
-      uniform vec2 uCropMax;
-      varying vec2 vUv;
-
-      void main() {
-        vec2 sampleUv = mix(uCropMin, uCropMax, vUv);
-        vec4 tex = texture2D(uMap, sampleUv);
-
-        // Smooth elliptical cosmic feather so no hard rectangular card border ever appears in space
-        vec2 centered = (vUv - 0.5) * 2.0;
-        float r = length(centered * vec2(1.0, 1.02));
-        float edgeFade = 1.0 - smoothstep(0.56, 0.98, r);
-
-        // Clean diagonal exclusion mask over the lower-left corner to completely remove the source planet limb
-        float planetCut = smoothstep(0.0, 0.22, (vUv.x * 1.48 + vUv.y * 0.72) - 0.36);
-
-        // Luminance-aware cosmic blending: deep black pixels dissolve seamlessly into our 3D starfield
-        // while the gothic alien spire flagship, flanking cruisers, and blue thrusters stay sharp
-        float lum = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));
-        float detailAlpha = smoothstep(0.025, 0.13, lum);
-
-        // Subtle eerie pulsation on the distant fleet's cold-blue engine signatures
-        float blueDominance = clamp((tex.b - tex.r * 0.80) * 2.2, 0.0, 1.0);
-        float shimmer = 1.0 + 0.08 * sin(uTime * 1.9 + vUv.x * 18.0 + vUv.y * 9.0) * blueDominance;
-
-        vec3 col = tex.rgb * vec3(0.92, 0.96, 1.05) * shimmer;
-        float alpha = edgeFade * planetCut * clamp(detailAlpha * 0.94 + 0.10 * edgeFade, 0.0, 0.94) * 0.90;
-
-        if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    depthTest: true,
-    side: THREE.FrontSide,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = -5;
-  group.add(mesh);
-
-  // Horizon-locked update: translates identically with shipPosition so distance NEVER shrinks!
-  const update = (elapsedTime: number, shipPosition: THREE.Vector3) => {
-    mat.uniforms.uTime.value = elapsedTime;
-    group.position.copy(shipPosition).addScaledVector(dir, horizonDistance);
-    group.lookAt(shipPosition);
-  };
-
-  const dispose = () => {
-    geo.dispose();
-    mat.dispose();
-    fleetTex.dispose();
-  };
-
-  return {
-    group,
-    direction: dir,
     update,
     dispose,
   };

@@ -1,6 +1,6 @@
 import { GameMode, SectorInfo } from '../types/game';
 
-export type CharacterId = 'lumo' | 'nianzhou';
+export type CharacterId = 'lumo' | 'nianzhou' | 'unknown_civ';
 
 export type DialogueEmotion = 'calm' | 'alert' | 'warm' | 'solemn';
 
@@ -9,8 +9,9 @@ export interface CharacterProfile {
   nameZh: string;
   nameEn: string;
   roleZh: string;
-  gender: 'male' | 'female';
+  gender: 'male' | 'female' | 'unknown';
   isHologram: boolean;
+  isAlien?: boolean;
   avatarSrc: string;
   /** CSS object-position / transform framing tuned for headshot composition inside the portrait frame */
   avatarClassName: string;

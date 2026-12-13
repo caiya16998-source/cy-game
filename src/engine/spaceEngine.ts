@@ -11,17 +11,28 @@ import {
   QualityLevel,
   UniverseRealm,
 } from '../types/game';
-import { createArkMothership, ArkMothershipRig } from './arkMothership';
+import type { AlienDravokRig } from './alienDravokShip';
+import type { AlienImperialArmadaRig } from './alienImperialArmada';
+import type { ArkMothershipRig } from './arkMothership';
 import {
+  ARK_ESCORT_SHIP_COUNT,
   createArkEscortFleet,
   createArkSubShip,
   ArkEscortFleetRig,
   ArkSubShipRig,
 } from './arkSubShip';
+import type { CombatVfxRig } from './combatVfx';
+import { createDeepSpaceUniverse, DeepSpaceUniverseRig } from './deepSpaceUniverse';
+import {
+  CombatSfxEvent,
+  EncounterDialogueKey,
+  EncounterManager,
+  EncounterMusicCue,
+} from './encounterManager';
 import { FlightController } from './flightController';
 import { MissionManager } from './missionManager';
 import { createSpaceEnvironment, SpaceEnvironmentRig } from './spaceEnvironment';
-import { createHullArmorTextures, createMothershipBlockTextures } from './textures';
+import { createMothershipBlockTextures } from './textures';
 import { UNIVERSE_CONFIG } from './universeConfig';
 
 export interface SpaceEngineCallbacks {
@@ -30,6 +41,9 @@ export interface SpaceEngineCallbacks {
   onWrongDirectionChange?: (active: boolean) => void;
   onRedAnomalyStoryTrigger?: () => void;
   onMothershipArrived?: () => void;
+  onEncounterDialogue?: (key: EncounterDialogueKey) => void;
+  onCombatSfx?: (event: CombatSfxEvent) => void;
+  onMusicCue?: (cue: EncounterMusicCue) => void;
 }
 
 function probeWebGL(): { supported: boolean; isSoftwareGl: boolean } {
@@ -62,14 +76,23 @@ export class SpaceEngine {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
   private subShip!: ArkSubShipRig;
-  private escortFleet!: ArkEscortFleetRig;
-  private mothership!: ArkMothershipRig;
+  private escortFleet: ArkEscortFleetRig | null = null;
+  private mothership: ArkMothershipRig | null = null;
+  private dravokShip: AlienDravokRig | null = null;
+  private alienArmada: AlienImperialArmadaRig | null = null;
+  private combatVfx: CombatVfxRig | null = null;
   private spaceEnv!: SpaceEnvironmentRig;
+  private deepSpaceUniverse: DeepSpaceUniverseRig | null = null;
   private flight!: FlightController;
   private mission!: MissionManager;
+  private encounter!: EncounterManager;
 
-  private hullTextures!: ReturnType<typeof createHullArmorTextures>;
-  private mothershipTextures!: ReturnType<typeof createMothershipBlockTextures>;
+  private mothershipTextures: ReturnType<typeof createMothershipBlockTextures> | null = null;
+  private maxAniso = 4;
+  private destinationAssetsReady = false;
+  private destinationBundlePromise: Promise<void> | null = null;
+  private warmupTimerId: number | null = null;
+  private initTimeMs = 0;
 
   private readonly originFogColor = new THREE.Color(UNIVERSE_CONFIG.originFogColor);
   private readonly stormFogColor = new THREE.Color(UNIVERSE_CONFIG.stormFogColor);
@@ -134,6 +157,7 @@ export class SpaceEngine {
   }
 
   public init(): boolean {
+    const initStart = performance.now();
     const probe = probeWebGL();
     if (!probe.supported) {
       this.callbacks.onWebGLUnsupported(
@@ -168,37 +192,46 @@ export class SpaceEngine {
     this.fogRef = new THREE.FogExp2(UNIVERSE_CONFIG.originFogColor, UNIVERSE_CONFIG.originFogDensity);
     this.scene.fog = this.fogRef;
 
+    const roomEnv = new RoomEnvironment();
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.42;
+    roomEnv.dispose();
     pmremGenerator.dispose();
 
     this.camera = new THREE.PerspectiveCamera(52, width / height, 0.35, UNIVERSE_CONFIG.cameraFar);
 
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    this.hullTextures = createHullArmorTextures(maxAniso);
-    this.mothershipTextures = createMothershipBlockTextures(maxAniso);
+    this.maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
-    // Build two isolated spatial realms (Origin & Destination) + Spacetime Wormhole Transit
-    this.spaceEnv = createSpaceEnvironment(maxAniso, this.quality);
+    // Build Realm A ('origin') + Spacetime Transit immediately; Realm B builds lazily for instant startup
+    this.spaceEnv = createSpaceEnvironment(this.maxAniso, this.quality);
     this.scene.add(this.spaceEnv.group);
 
-    this.subShip = createArkSubShip(this.hullTextures);
+    // Incrementally mount Deep Space 3D Universe (all 12 Batch 1/2/3 GLBs + cosmic nebula/star layers)
+    // Seamlessly replaces legacy procedural twins only after each real .glb finishes loading
+    this.deepSpaceUniverse = createDeepSpaceUniverse({
+      maxAnisotropy: this.maxAniso,
+      initialQuality: this.quality,
+      onCelestialReady: (id) => {
+        if (this.disposed) return;
+        if (
+          id === 'earth' ||
+          id === 'sun' ||
+          id === 'ringed_planet' ||
+          id === 'blackhole' ||
+          id === 'lava_planet' ||
+          id === 'wormhole' ||
+          id === 'supernova'
+        ) {
+          this.spaceEnv.setProceduralCelestialVisible(id, false);
+        }
+      },
+    });
+    this.scene.add(this.deepSpaceUniverse.group);
+
+    this.subShip = createArkSubShip({ includePointLight: true, maxAnisotropy: this.maxAniso });
     this.scene.add(this.subShip.group);
-
-    // Ark Mothership & strictly 19 Sister Ark Sub-Ships exist EXCLUSIVELY in Realm B ('destination')!
-    this.mothership = createArkMothership(this.mothershipTextures, this.spaceEnv.mothershipPosition);
-    this.mothership.group.visible = false;
-    this.scene.add(this.mothership.group);
-
-    this.escortFleet = createArkEscortFleet(
-      this.hullTextures,
-      this.spaceEnv.mothershipPosition,
-      this.spaceEnv.alienFleetDirection,
-    );
-    this.escortFleet.group.visible = false;
-    this.scene.add(this.escortFleet.group);
 
     // Cinema 3-Point Deep Space Lighting Rig
     const sunDir = this.spaceEnv.sunDirection;
@@ -222,13 +255,16 @@ export class SpaceEngine {
       entryBlackHoleRadius: this.spaceEnv.entryBlackHoleRadius,
       exitBlackHoleCenter: this.spaceEnv.exitBlackHoleCenter,
       exitBlackHoleRadius: this.spaceEnv.exitBlackHoleRadius,
-      azurePlanetCenter: this.spaceEnv.azurePlanetCenter,
-      azurePlanetRadius: this.spaceEnv.azurePlanetRadius,
       mothershipPosition: this.spaceEnv.mothershipPosition,
       mothershipStandoffRadius: UNIVERSE_CONFIG.mothership.standoffRadius,
       majorAsteroidColliders: this.spaceEnv.majorAsteroidColliders,
     });
     this.mission = new MissionManager();
+    this.encounter = new EncounterManager({
+      onStartDialogue: (key) => this.callbacks.onEncounterDialogue?.(key),
+      onCombatSfx: (event) => this.callbacks.onCombatSfx?.(event),
+      onMusicCue: (cue) => this.callbacks.onMusicCue?.(cue),
+    });
 
     this.flight.update(0.016, this.mode, 'origin', this.controls, this.subShip.group, this.camera, 0);
     this.subShip.updateEngines(0.16, false, 0);
@@ -241,21 +277,81 @@ export class SpaceEngine {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    this.initTimeMs = Math.round((performance.now() - initStart) * 10) / 10;
+
     // Read-only diagnostics & inspection bridge for automated verification
     if (typeof window !== 'undefined') {
       (window as unknown as Record<string, unknown>).__ARK_ENGINE_INSPECT__ = {
-        getEscortShipCount: () => this.escortFleet.shipCount,
-        getEscortShipNames: () =>
-          this.escortFleet.group.children
-            .filter((c) => c.name.startsWith('ArkSisterShip_'))
-            .map((c) => c.name),
+        getEscortShipCount: () => this.getEscortShipCount(),
+        getEscortShipNames: () => {
+          this.ensureDestinationAssets();
+          return (
+            this.escortFleet?.group.children
+              .filter((c) => c.name.startsWith('ArkSisterShip_'))
+              .map((c) => c.name) ?? []
+          );
+        },
         getRealmState: () => ({
           realm: this.mission.getRealm(),
           originVisible: this.spaceEnv.originRealmGroup.visible,
           destinationVisible: this.spaceEnv.destinationRealmGroup.visible,
-          mothershipVisible: this.mothership.group.visible,
-          escortVisible: this.escortFleet.group.visible,
+          mothershipVisible: this.mothership?.group.visible ?? false,
+          escortVisible: this.escortFleet?.group.visible ?? false,
+          dravokVisible: this.dravokShip?.group.visible ?? false,
+          destinationReady: this.destinationAssetsReady,
+          playerModelLoaded: this.subShip.isModelLoaded(),
+          escortModelLoaded: this.escortFleet?.isModelLoaded() ?? false,
+          dravokModelLoaded: this.dravokShip?.isModelLoaded() ?? false,
+          isPlayerDockedInBubble: this.escortFleet?.isPlayerDockedInBubble() ?? false,
+          originCelestials: this.spaceEnv.getOriginCelestials().map((c) => c.id),
+          deepSpaceCelestials: this.spaceEnv.getDeepSpaceCelestials().map((c) => c.id),
+          encounter: this.encounter.buildStatus(),
         }),
+        getArmadaStatus: () => ({
+          totalShipCount: this.alienArmada?.getTotalShipCount() ?? 68,
+          uniformScale: this.alienArmada?.getUniformScale() ?? 3.3,
+          countsByClass: this.alienArmada?.getShipCountsByClass() ?? null,
+          loadedModelClasses: this.alienArmada?.getLoadedModelClasses() ?? [],
+          yellowBubblePosition: this.alienArmada?.yellowBubblePosition.toArray() ?? null,
+          darkNebulaPosition: this.alienArmada?.darkNebulaPosition.toArray() ?? null,
+          wormholePosition: this.alienArmada?.wormholePosition.toArray() ?? null,
+          encounter: this.encounter.buildStatus(),
+        }),
+        jumpToYellowBubbleForInspection: async () => {
+          await this.ensureDestinationAssetsAsync();
+          this.mission.setRealmForInspection('destination');
+          this.encounter.jumpToYellowBubbleForInspection(
+            this.escortFleet,
+            this.dravokShip,
+            this.alienArmada,
+          );
+          const bp = UNIVERSE_CONFIG.dravokDestroyer.position;
+          this.flight.setPoseForInspection(
+            new THREE.Vector3(bp.x, bp.y, bp.z + 18),
+            0,
+            0,
+            0,
+          );
+        },
+        getPerfMetrics: () => ({
+          initTimeMs: this.initTimeMs,
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          geometries: this.renderer.info.memory.geometries,
+          textures: this.renderer.info.memory.textures,
+          destinationReady: this.destinationAssetsReady,
+        }),
+        getDeepSpaceStatus: () => ({
+          enabled: this.deepSpaceUniverse?.isModuleEnabled() ?? false,
+          animationsEnabled: this.deepSpaceUniverse?.isAnimationsEnabled() ?? false,
+          loadedCelestials: this.deepSpaceUniverse?.getLoadedCelestials() ?? [],
+          mounted: this.deepSpaceUniverse?.getMountedSnapshots() ?? [],
+          progress: this.deepSpaceUniverse?.getLoadProgress() ?? null,
+          catalog: this.deepSpaceUniverse?.getCatalogStatus() ?? [],
+        }),
+        setDeepSpaceEnabled: (enabled: boolean) => {
+          this.setDeepSpaceModuleEnabled(enabled);
+        },
         getShipState: () => ({
           realm: this.mission.getRealm(),
           x: this.flight.shipPos.x,
@@ -273,6 +369,9 @@ export class SpaceEngine {
           speedVal = 0,
           targetRealm?: UniverseRealm,
         ) => {
+          if (targetRealm === 'destination') {
+            this.ensureDestinationAssets();
+          }
           if (targetRealm) {
             this.mission.setRealmForInspection(targetRealm);
           }
@@ -294,6 +393,98 @@ export class SpaceEngine {
     this.lastTime = performance.now();
     this.startLoop();
     return true;
+  }
+
+  /**
+   * Lazily loads the code-split Realm B bundle and builds Realm B assets
+   * (Exit Black Hole, 6 Distant Deep-Space Celestials, Ark Mothership, 29 Sister Ark Sub-Ships,
+   * Dravok Destroyer, 68-Ship Dark Nebula Imperial Armada, Combat VFX, and deferred Realm B GLBs)
+   * either during background idle flight or immediately upon entering the Black Hole portal.
+   */
+  private ensureDestinationAssets(): void {
+    void this.ensureDestinationAssetsAsync();
+  }
+
+  private ensureDestinationAssetsAsync(): Promise<void> {
+    if (this.destinationAssetsReady || this.disposed) {
+      return Promise.resolve();
+    }
+    if (this.destinationBundlePromise) {
+      return this.destinationBundlePromise;
+    }
+
+    // Trigger deferred Realm B GLB celestials in parallel with the Realm B JS chunk
+    void this.deepSpaceUniverse?.preloadDestinationCelestials();
+
+    this.destinationBundlePromise = import('./destinationBundle')
+      .then((bundle) => {
+        if (this.disposed || this.destinationAssetsReady) return;
+        this.destinationAssetsReady = true;
+
+        this.spaceEnv.ensureDestinationRealmReady(bundle.createDeepSpaceCelestials);
+        this.mothershipTextures = createMothershipBlockTextures(this.maxAniso);
+
+        const visibleNow = this.mission.getRealm() === 'destination';
+
+        this.mothership = bundle.createArkMothership(
+          this.mothershipTextures,
+          this.spaceEnv.mothershipPosition,
+        );
+        this.mothership.group.visible = visibleNow;
+        this.scene.add(this.mothership.group);
+
+        this.escortFleet = createArkEscortFleet(
+          this.spaceEnv.mothershipPosition,
+          UNIVERSE_CONFIG.dravokDestroyer.position,
+          this.maxAniso,
+        );
+        this.escortFleet.group.visible = visibleNow;
+        this.scene.add(this.escortFleet.group);
+
+        this.dravokShip = bundle.createAlienDravokDestroyer(
+          UNIVERSE_CONFIG.dravokDestroyer.position,
+          this.spaceEnv.mothershipPosition,
+          UNIVERSE_CONFIG.dravokDestroyer.scale,
+          this.maxAniso,
+        );
+        this.dravokShip.group.visible = visibleNow;
+        this.scene.add(this.dravokShip.group);
+
+        this.alienArmada = bundle.createAlienImperialArmada(
+          UNIVERSE_CONFIG.dravokDestroyer.position,
+          UNIVERSE_CONFIG.alienDarkNebula.position,
+          UNIVERSE_CONFIG.mothershipReturnBubble.position,
+          this.spaceEnv.mothershipPosition,
+          UNIVERSE_CONFIG.alienDarkNebula.radius,
+          this.maxAniso,
+        );
+        this.alienArmada.group.visible = visibleNow;
+        this.scene.add(this.alienArmada.group);
+
+        this.combatVfx = bundle.createCombatVfx();
+        this.combatVfx.group.visible = visibleNow;
+        this.scene.add(this.combatVfx.group);
+      })
+      .catch(() => {
+        this.destinationBundlePromise = null;
+      });
+
+    return this.destinationBundlePromise;
+  }
+
+  private scheduleDestinationWarmup() {
+    if (this.destinationAssetsReady || this.warmupTimerId !== null) return;
+    this.warmupTimerId = window.setTimeout(() => {
+      this.warmupTimerId = null;
+      if (this.disposed || this.destinationAssetsReady) return;
+      const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
+        .requestIdleCallback;
+      if (typeof idle === 'function') {
+        idle(() => this.ensureDestinationAssets(), { timeout: 2500 });
+      } else {
+        this.ensureDestinationAssets();
+      }
+    }, 3200);
   }
 
   private setupPostProcessing(width: number, height: number) {
@@ -320,12 +511,35 @@ export class SpaceEngine {
       this.renderer.setPixelRatio(1);
       return;
     }
-    const cap = this.quality === 'high' ? 2.0 : this.quality === 'medium' ? 1.35 : 1.0;
+    const cap = this.quality === 'high' ? 1.75 : this.quality === 'medium' ? 1.35 : 1.0;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
   }
 
   public getEscortShipCount(): number {
-    return this.escortFleet?.shipCount ?? 0;
+    return this.escortFleet?.shipCount ?? ARK_ESCORT_SHIP_COUNT;
+  }
+
+  public getDeepSpaceUniverse(): DeepSpaceUniverseRig | null {
+    return this.deepSpaceUniverse;
+  }
+
+  public setDeepSpaceModuleEnabled(enabled: boolean) {
+    if (!this.deepSpaceUniverse) return;
+    this.deepSpaceUniverse.setModuleEnabled(enabled);
+    const loaded = this.deepSpaceUniverse.getLoadedCelestials();
+    for (const id of [
+      'earth',
+      'sun',
+      'ringed_planet',
+      'blackhole',
+      'lava_planet',
+      'wormhole',
+      'supernova',
+    ] as const) {
+      if (loaded.includes(id)) {
+        this.spaceEnv.setProceduralCelestialVisible(id, !enabled);
+      }
+    }
   }
 
   public setMode(nextMode: GameMode, startLocked = false) {
@@ -333,6 +547,7 @@ export class SpaceEngine {
     this.paused = false;
     this.clearControls();
     this.mission.reset();
+    this.encounter?.reset(this.escortFleet, this.dravokShip, this.combatVfx, this.alienArmada);
     this.lastSpacetimeIntensity = 0;
     this.portalFlash = 0;
 
@@ -340,7 +555,42 @@ export class SpaceEngine {
       this.flight.reset(true, false);
     } else {
       this.flight.reset(false, startLocked);
+      this.scheduleDestinationWarmup();
     }
+  }
+
+  public notifyEncounterDialogueComplete(sequenceId: string) {
+    this.encounter?.notifyDialogueComplete(
+      sequenceId,
+      this.flight.shipPos,
+      this.flight.shipQuat,
+      this.escortFleet,
+      this.dravokShip,
+      this.alienArmada,
+    );
+  }
+
+  public firePlayerRedLaser(): boolean {
+    return (
+      this.encounter?.firePlayerRedLaser(
+        this.flight.shipPos,
+        this.flight.shipQuat,
+        this.dravokShip,
+        this.combatVfx,
+      ) ?? false
+    );
+  }
+
+  public firePlayerMissile(): boolean {
+    return (
+      this.encounter?.firePlayerMissile(
+        this.flight.shipPos,
+        this.flight.shipQuat,
+        this.flight.shipForward,
+        this.dravokShip,
+        this.combatVfx,
+      ) ?? false
+    );
   }
 
   public setFlightLocked(locked: boolean) {
@@ -360,6 +610,7 @@ export class SpaceEngine {
   public resetShip() {
     this.clearControls();
     this.mission.reset();
+    this.encounter?.reset(this.escortFleet, this.dravokShip, this.combatVfx, this.alienArmada);
     this.lastSpacetimeIntensity = 0;
     this.portalFlash = 0;
     this.flight.reset(this.mode === 'menu', false);
@@ -370,6 +621,7 @@ export class SpaceEngine {
     this.quality = quality;
     this.applyPixelRatio();
     this.spaceEnv?.setQuality(quality);
+    this.deepSpaceUniverse?.setQuality(quality);
     if (this.bloomPass) {
       this.bloomPass.enabled = quality !== 'low';
       this.bloomPass.strength = quality === 'high' ? 0.26 : 0.18;
@@ -483,16 +735,86 @@ export class SpaceEngine {
       this.elapsedTime += dt;
 
       const currentRealmBefore = this.mission.getRealm();
+      const encPhaseBefore = this.encounter.getPhase();
+      const dravokStillIntact =
+        encPhaseBefore !== 'enemy_dying' &&
+        encPhaseBefore !== 'ending_dialogue' &&
+        encPhaseBefore !== 'yellow_bubble_wait' &&
+        encPhaseBefore !== 'wormhole_align' &&
+        encPhaseBefore !== 'wormhole_dialogue' &&
+        encPhaseBefore !== 'armada_emergence' &&
+        encPhaseBefore !== 'retreat_dialogue' &&
+        encPhaseBefore !== 'retreat_bubble_wait' &&
+        encPhaseBefore !== 'demo_ending' &&
+        encPhaseBefore !== 'completed';
 
-      this.flight.update(
-        dt,
-        this.mode,
-        currentRealmBefore,
-        this.controls,
-        this.subShip.group,
-        this.camera,
-        this.lastSpacetimeIntensity,
-      );
+      let encounterStep: ReturnType<EncounterManager['update']>;
+
+      if (this.mode !== 'menu' && this.encounter.isAutopilotActive()) {
+        // Autopilot vanguard formation alignment, march, hailing standoff, and wormhole alignment
+        encounterStep = this.encounter.update(
+          dt,
+          currentRealmBefore,
+          this.flight.shipPos,
+          this.flight.shipQuat,
+          this.flight.shipForward,
+          this.flight.speed,
+          false,
+          this.escortFleet,
+          this.dravokShip,
+          this.combatVfx,
+          this.alienArmada,
+        );
+        if (encounterStep.autopilot.active) {
+          this.flight.updateAutopilotPose(
+            dt,
+            encounterStep.autopilot.position,
+            encounterStep.autopilot.quaternion,
+            encounterStep.autopilot.speed,
+            encounterStep.autopilot.throttle,
+            this.subShip.group,
+            this.camera,
+          );
+        } else {
+          this.flight.update(
+            dt,
+            this.mode,
+            currentRealmBefore,
+            this.controls,
+            this.subShip.group,
+            this.camera,
+            this.lastSpacetimeIntensity,
+            dravokStillIntact,
+          );
+        }
+      } else {
+        this.flight.update(
+          dt,
+          this.mode,
+          currentRealmBefore,
+          this.controls,
+          this.subShip.group,
+          this.camera,
+          this.lastSpacetimeIntensity,
+          dravokStillIntact,
+        );
+
+        encounterStep = this.encounter.update(
+          dt,
+          currentRealmBefore,
+          this.flight.shipPos,
+          this.flight.shipQuat,
+          this.flight.shipForward,
+          this.flight.speed,
+          this.mode === 'menu' || this.flight.isFlightLocked(),
+          this.escortFleet,
+          this.dravokShip,
+          this.combatVfx,
+          this.alienArmada,
+        );
+      }
+
+      const suppressWrongWay = this.encounter.isEncounterActive();
 
       let missionResult = this.mission.update(
         dt,
@@ -500,13 +822,16 @@ export class SpaceEngine {
         this.flight.shipQuat,
         this.flight.shipForward,
         this.flight.speed,
-        this.mode === 'menu' || this.flight.isFlightLocked(),
+        this.mode === 'menu' || this.flight.isFlightLocked() || this.encounter.isAutopilotActive(),
+        suppressWrongWay,
       );
 
       // Handle seamless Black Hole teleportation transitions immediately within the same frame!
       if (missionResult.events.enteredTransit) {
         this.flight.teleportToRealmSpawn('transit', this.subShip.group, this.camera);
         this.portalFlash = 1.0;
+        // Finish warming Realm B cleanly behind the portal flash if not already built
+        this.ensureDestinationAssets();
         missionResult = this.mission.update(
           0,
           this.flight.shipPos,
@@ -514,8 +839,10 @@ export class SpaceEngine {
           this.flight.shipForward,
           this.flight.speed,
           false,
+          suppressWrongWay,
         );
       } else if (missionResult.events.emergedDestination) {
+        this.ensureDestinationAssets();
         this.flight.teleportToRealmSpawn('destination', this.subShip.group, this.camera);
         this.portalFlash = 1.0;
         missionResult = this.mission.update(
@@ -525,6 +852,7 @@ export class SpaceEngine {
           this.flight.shipForward,
           this.flight.speed,
           false,
+          suppressWrongWay,
         );
       }
 
@@ -554,23 +882,61 @@ export class SpaceEngine {
         );
       }
 
-      const telemetry = this.flight.buildTelemetry(
-        this.currentFps,
-        missionResult.navigation,
-        missionResult.redAnomaly,
-        this.portalFlash,
+      const encPhase = this.encounter.getPhase();
+      // Gently elevate HDR bloom strength during the Dark Nebula 68-ship emergence for dramatic plumes & rim light
+      if (this.bloomPass && this.quality !== 'low') {
+        const baseBloom = this.quality === 'high' ? 0.26 : 0.18;
+        const armadaBoost =
+          encPhase === 'armada_emergence' || encPhase === 'retreat_dialogue'
+            ? 0.11 * Math.max(0.25, encounterStep.status.armadaEmergenceProgress)
+            : 0;
+        const targetBloom = baseBloom + armadaBoost;
+        this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 3.0);
+      }
+
+      const useCombatRedAfterburner =
+        encPhase === 'formation_march' || encPhase === 'combat';
+      this.subShip.updateEngines(
+        this.flight.throttle,
+        this.flight.boosting,
+        this.elapsedTime,
+        useCombatRedAfterburner,
       );
 
-      this.subShip.updateEngines(telemetry.throttle, telemetry.boosting, this.elapsedTime);
-
-      // Strictly isolate Ark Mothership & 19 Sister Ark Sub-Ships to Post-Portal Realm ('destination')!
+      // Strictly isolate Ark Mothership, 29 Sister Ark Sub-Ships, Dravok Destroyer & Combat VFX to Realm B ('destination')!
       const inDestination = activeRealm === 'destination';
-      this.mothership.group.visible = inDestination;
-      this.escortFleet.group.visible = inDestination;
-      if (inDestination) {
-        this.mothership.update(dt);
-        this.escortFleet.update(this.elapsedTime, this.flight.shipPos);
+      if (inDestination && !this.destinationAssetsReady) {
+        this.ensureDestinationAssets();
       }
+      if (this.mothership && this.escortFleet) {
+        this.mothership.group.visible = inDestination;
+        this.escortFleet.group.visible = inDestination;
+        if (this.dravokShip) this.dravokShip.group.visible = inDestination;
+        if (this.alienArmada) this.alienArmada.group.visible = inDestination;
+        if (this.combatVfx) this.combatVfx.group.visible = inDestination;
+        if (inDestination) {
+          this.mothership.update(dt);
+          this.escortFleet.update(this.elapsedTime, this.flight.shipPos);
+          this.dravokShip?.update(this.elapsedTime, this.camera, this.flight.shipPos);
+          this.alienArmada?.update(
+            this.elapsedTime,
+            this.camera,
+            this.flight.shipPos,
+            encounterStep.status.yellowInsideBubble ? 1 : 0,
+            encounterStep.status.retreatInsideBubble ? 1 : 0,
+          );
+          this.combatVfx?.update(dt, this.elapsedTime, this.camera);
+        }
+      }
+
+      const guidingToReturnBubble =
+        activeRealm === 'destination' && encounterStep.status.retreatBubbleActive;
+      const effectiveWaypointPos = guidingToReturnBubble
+        ? UNIVERSE_CONFIG.mothershipReturnBubble.position
+        : missionResult.activeWaypointPos;
+      const hideWaypointRing = guidingToReturnBubble
+        ? false
+        : missionResult.navigation.routeCompleted || this.encounter.isEncounterActive();
 
       this.spaceEnv.update(
         dt,
@@ -581,11 +947,13 @@ export class SpaceEngine {
         this.flight.speed,
         this.camera,
         missionResult.spacetimeIntensity,
-        missionResult.activeWaypointPos,
-        missionResult.navigation.routeCompleted,
+        effectiveWaypointPos,
+        hideWaypointRing,
         missionResult.redAnomaly.holdProgress,
         missionResult.redAnomaly.triggered,
       );
+
+      this.deepSpaceUniverse?.update(dt, this.elapsedTime, activeRealm, this.camera);
 
       if (missionResult.events.wrongWayJustTriggered) {
         this.callbacks.onWrongDirectionChange?.(true);
@@ -599,8 +967,16 @@ export class SpaceEngine {
         this.callbacks.onMothershipArrived?.();
       }
 
+      // Build and emit telemetry strictly at 15 Hz (avoids per-frame JS object allocation)
       if (now - this.lastTelemetryEmit >= 66) {
         this.lastTelemetryEmit = now;
+        const telemetry = this.flight.buildTelemetry(
+          this.currentFps,
+          missionResult.navigation,
+          missionResult.redAnomaly,
+          encounterStep.status,
+          this.portalFlash,
+        );
         this.callbacks.onTelemetry(telemetry);
       }
     }
@@ -621,6 +997,10 @@ export class SpaceEngine {
   public dispose() {
     this.disposed = true;
     this.stopLoop();
+    if (this.warmupTimerId !== null) {
+      window.clearTimeout(this.warmupTimerId);
+      this.warmupTimerId = null;
+    }
 
     window.removeEventListener('resize', this.handleResizeBound);
     document.removeEventListener('visibilitychange', this.handleVisibilityBound);
@@ -636,13 +1016,12 @@ export class SpaceEngine {
     this.subShip?.dispose();
     this.escortFleet?.dispose();
     this.mothership?.dispose();
+    this.dravokShip?.dispose();
+    this.alienArmada?.dispose();
+    this.combatVfx?.dispose();
+    this.deepSpaceUniverse?.dispose();
     this.spaceEnv?.dispose();
 
-    if (this.hullTextures) {
-      this.hullTextures.map.dispose();
-      this.hullTextures.bumpMap.dispose();
-      this.hullTextures.roughnessMap.dispose();
-    }
     if (this.mothershipTextures) {
       this.mothershipTextures.map.dispose();
       this.mothershipTextures.bumpMap.dispose();

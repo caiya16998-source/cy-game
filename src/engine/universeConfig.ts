@@ -15,7 +15,8 @@ export interface RouteWaypointDef {
  * Black Hole Spacetime Wormhole Transit:
  *
  *   [Realm A: 'origin' — 进入黑洞前的空间]
- *     - Earth (地球)
+ *     - Crystal-Clear High-Definition Earth (高清地球)
+ *     - Distant Solar-System Celestials (远景：彗星、岩石卫星、环状行星、气态巨行星、太阳)
  *     - Vast 3D Asteroid Belt (陨石带) + Independent Red Spherical Anomaly (未知红色空间)
  *     - Entry Black Hole (入口黑洞)
  *
@@ -25,8 +26,10 @@ export interface RouteWaypointDef {
  *
  *   [Realm B: 'destination' — 黑洞传送后的独立空间]
  *     - Exit Black Hole (出口黑洞，位于跃迁出口后方)
- *     - Azure Ocean Planet (蔚蓝星体)
- *     - Ark Mothership (方舟母舰) + Strictly 19 Sister Ark Sub-Ships (19艘方舟子舰)
+ *     - Ark Mothership (方舟母舰，无外围环状物) + Strictly 29 Orderly Sister Ark Sub-Ships (29艘方舟子舰整齐列队)
+ *       + 1 Reserved Player Docking Slot (蓝色空间气泡指引，与主角共30艘)
+ *     - Distant Alien Ship: Dravok级·黑曜石驱逐舰 (dravok_destroyer.glb) ahead of the fleet formation
+ *     - Distant Deep-Space Celestial Wonders (远景深空天体：星云、恒星、超新星、中子星、虫洞、熔岩星球)
  */
 export const UNIVERSE_CONFIG = {
   cameraFar: 42000,
@@ -81,6 +84,34 @@ export const UNIVERSE_CONFIG = {
     portalTriggerRadius: 510,
   },
 
+  /**
+   * 5 Distant Pre-Portal Solar-System Celestials positioned cleanly in the far background vista
+   * of Realm A ('origin'), framing the voyage from Earth through the Asteroid Belt to the Black Hole.
+   */
+  originDistantCelestials: {
+    comet: {
+      position: new THREE.Vector3(-6600, 4900, -13800),
+      tailLength: 3400,
+      headRadius: 160,
+    },
+    rockyMoon: {
+      position: new THREE.Vector3(11200, 1200, -9400),
+      radius: 470,
+    },
+    ringedPlanet: {
+      position: new THREE.Vector3(7200, -3900, -15600),
+      radius: 520,
+    },
+    gasGiant: {
+      position: new THREE.Vector3(-9400, -3200, -14600),
+      radius: 660,
+    },
+    sun: {
+      position: new THREE.Vector3(7600, 5600, -14800),
+      radius: 640,
+    },
+  },
+
   // =========================================================================
   // WORMHOLE TRANSIT ('transit'): Pure Spacetime Warp & Cosmic Lightning Storm
   // =========================================================================
@@ -92,11 +123,11 @@ export const UNIVERSE_CONFIG = {
   },
 
   // =========================================================================
-  // REALM B ('destination'): Post-Portal Space (Exit Black Hole -> Azure Planet -> Ark Mothership + 19 Ships)
+  // REALM B ('destination'): Post-Portal Space (Exit Black Hole -> Deep Cosmos -> Ark Mothership + 29 Ships + Distant Dravok)
   // =========================================================================
   destinationBounds: {
-    center: new THREE.Vector3(0, 0, -2500),
-    radius: 8200,
+    center: new THREE.Vector3(-2800, 50, -6000),
+    radius: 14800,
   },
 
   destinationEmergePos: new THREE.Vector3(0, 35, 0),
@@ -108,21 +139,87 @@ export const UNIVERSE_CONFIG = {
     standoffMultiplier: 1.18,
   },
 
-  azurePlanet: {
-    center: new THREE.Vector3(-1260, -110, -2450),
-    radius: 490,
-    standoffMargin: 95,
+  mothership: (() => {
+    const position = new THREE.Vector3(0, 115, -5750);
+    // Exact 3x distance from Ark Mothership along the original standoff vector:
+    // original offset (-1950, +150, -1270) * 3 = (-5850, +450, -3810) -> (-5850, 565, -9560)
+    const dravokPos = new THREE.Vector3(-5850, 565, -9560);
+    const escortFacingDirection = dravokPos.clone().sub(position).normalize();
+    const formationForwardOffset = 820;
+    // 2x denser military formation spacing (ark_subship.glb is 4.48 W x 5.04 H x 19.0 L -> crisp >22u hull clearance)
+    const formationColSpacing = 38;
+    const formationRankSpacing = 43;
+    const formationDeckSpacing = 32;
+    const dockingBubbleRadius = 22;
+    // Front-center vanguard slot (rank +0.5, col 0, deck 0) reserved exclusively for Lu Mo's Ark Sub-Ship
+    const playerDockingSlotPos = position
+      .clone()
+      .addScaledVector(escortFacingDirection, formationForwardOffset + formationRankSpacing * 0.5);
+
+    return {
+      position,
+      standoffRadius: 560,
+      escortShipCount: 29 as const,
+      escortFacingDirection,
+      formationForwardOffset,
+      formationColSpacing,
+      formationRankSpacing,
+      formationDeckSpacing,
+      dockingBubbleRadius,
+      playerDockingSlotPos,
+    };
+  })(),
+
+  /** Distant Alien Ship: 03 Dravok级·黑曜石驱逐舰 at exact 3x Mothership standoff distance */
+  dravokDestroyer: {
+    position: new THREE.Vector3(-5850, 565, -9560),
+    scale: 1.65,
   },
 
-  mothership: {
-    position: new THREE.Vector3(0, 115, -5750),
-    standoffRadius: 560,
-    escortShipCount: 19 as const,
+  /** Distant Deep-Space Dark Nebula (~7,600 units ahead of Dravok's fall site) where the 68-ship Imperial Armada slowly emerges */
+  alienDarkNebula: {
+    position: new THREE.Vector3(-10550, 1025, -15510),
+    radius: 3200,
   },
 
-  distantAlienFleet: {
-    direction: new THREE.Vector3(-0.74, 0.24, -0.63).normalize(),
-    horizonDistance: 16500,
+  /** Return Yellow Spatial Bubble near the Ark Mothership for final retreat docking (outside 560 standoff radius) */
+  mothershipReturnBubble: {
+    position: new THREE.Vector3(0, 115, -5750).add(
+      new THREE.Vector3(-5850, 450, -3810).normalize().multiplyScalar(700),
+    ),
+    radius: 68,
+  },
+
+  /**
+   * 6 Distant Deep-Space Celestial Wonders positioned far from the Ark Mothership
+   * (~14,100–16,950 units away, compact visual scale) framing the post-portal cosmic horizon.
+   */
+  deepSpaceCelestials: {
+    nebula: {
+      position: new THREE.Vector3(-11800, 4200, -17200),
+      width: 3400,
+      height: 1950,
+    },
+    blueStar: {
+      position: new THREE.Vector3(7400, 3900, -18600),
+      radius: 420,
+    },
+    supernova: {
+      position: new THREE.Vector3(-4800, 5600, -19800),
+      radius: 980,
+    },
+    neutronStar: {
+      position: new THREE.Vector3(11600, -1400, -15800),
+      coreRadius: 260,
+    },
+    wormhole: {
+      position: new THREE.Vector3(-11200, -2550, -14600),
+      apertureRadius: 560,
+    },
+    lavaPlanet: {
+      position: new THREE.Vector3(5200, -3550, -18400),
+      radius: 450,
+    },
   },
 
   // Main Route Wrong-Way Detection Tuning (Nian Zhou prompt: "别磨蹭了，赶紧")
@@ -140,7 +237,7 @@ export const UNIVERSE_CONFIG = {
  * 8-waypoint Main Voyage Route partitioned cleanly across Realm A -> Transit -> Realm B:
  *   Realm A ('origin'): earth_departure -> asteroid_entry -> asteroid_exit -> blackhole_approach -> blackhole_portal
  *   Wormhole ('transit'): spacetime_storm
- *   Realm B ('destination'): azure_planet -> ark_mothership
+ *   Realm B ('destination'): deep_cosmos -> ark_mothership
  */
 export const MAIN_ROUTE_WAYPOINTS: RouteWaypointDef[] = [
   {
@@ -192,20 +289,20 @@ export const MAIN_ROUTE_WAYPOINTS: RouteWaypointDef[] = [
     reachRadius: 520,
   },
   {
-    id: 'azure_planet',
-    nameZh: '蔚蓝星球附近',
+    id: 'deep_cosmos',
+    nameZh: '彼岸深空航道',
     realm: 'destination',
-    sector: 'azure_planet',
-    position: new THREE.Vector3(-220, -10, -2250),
-    reachRadius: 640,
+    sector: 'deep_cosmos',
+    position: new THREE.Vector3(-120, 45, -2350),
+    reachRadius: 680,
   },
   {
     id: 'ark_mothership',
-    nameZh: '方舟母舰区域',
+    nameZh: '方舟舰队驻停位',
     realm: 'destination',
     sector: 'mothership',
-    position: new THREE.Vector3(0, 95, -4880),
-    reachRadius: 820,
+    position: UNIVERSE_CONFIG.mothership.playerDockingSlotPos.clone(),
+    reachRadius: 240,
   },
 ];
 

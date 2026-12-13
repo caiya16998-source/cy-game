@@ -29,4 +29,16 @@ export const CHARACTERS: Record<CharacterId, CharacterProfile> = {
       'object-cover object-[49%_13%] scale-[2.65] origin-[49%_14%] brightness-[1.04] contrast-[1.06] saturate-[0.86]',
     fallbackInitial: '念',
   },
+  unknown_civ: {
+    id: 'unknown_civ',
+    nameZh: '不明文明',
+    nameEn: 'UNKNOWN SIGNAL',
+    roleZh: '未知深空频段',
+    gender: 'unknown',
+    isHologram: false,
+    isAlien: true,
+    avatarSrc: '',
+    avatarClassName: '',
+    fallbackInitial: '？',
+  },
 };
